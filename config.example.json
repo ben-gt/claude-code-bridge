@@ -119,7 +119,6 @@
     "fast_tier": "fast",
     "default_effort": "medium"
   },
-
   "experiments": {
     "_comment": "start_experiment: a loop that measures each change and keeps only improvements. They queue apart from ordinary jobs. attempt_cost_share caps one attempt at that share of the experiment's cost ceiling; max_cost_usd null uses the model tier's ceiling.",
     "max_concurrent": 1,
@@ -203,5 +202,26 @@
     "_comment": "When a job dies because the ACCOUNT ran out of room (subscription session cap, rate limit), requeue it ONCE with an Anthropic API key in its environment so the work finishes instead of waiting for the cap to reset. Off by default: the subscription is flat-rate while a key is billed per token, so this trades a stall for a bill. Put api_key in config.local.json (gitignored), never here.",
     "enabled": false,
     "api_key": ""
+  },
+  "_deployment_comment": "Optional. With a deployment block, jobs work in the bridge's own worktree of each project (<workspace_root>/<worktree_dir>/<project>, on work_branch), start from the project's line (projects.<name>.line.worktree = the worktree other sessions work in; without one: origin/<push_branch>, else base_ref), are merged into the line fast-forward and pushed to push_branch only. execution_branch is then ignored. See README 'Deployment profile'.",
+  "deployment_example": {
+    "name": "my copy",
+    "site": "copy.example",
+    "push_branch": "feature/my-copy",
+    "work_branch": "bridge/my-copy-line",
+    "worktree_dir": ".bridge-lines",
+    "base_ref": "origin/testing/passkeys",
+    "forbidden_push_branches": [
+      "testing/passkeys",
+      "main",
+      "master"
+    ],
+    "forbidden_commands": [
+      "/srv/bridge-deploy/deploy.sh"
+    ],
+    "link_node_modules": true,
+    "rules": [
+      "Extra sentences for the agent's system prompt."
+    ]
   }
 }

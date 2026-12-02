@@ -14,6 +14,7 @@ import { registerIntegrationTools } from './integration-tools.js';
 import { learningListSchema } from './learnings.js';
 import { resolveComposeTarget, composeStatus, composeLogs, compose, validateServices, composeConfig, isProtected, protectedList } from './compose.js';
 import { experimentOptions } from './experiments.js';
+import { deploymentOf, deploymentSummary } from './deployment.js';
 
 function ok(data, text) {
   const payload = scrubDeep(data);
@@ -34,6 +35,7 @@ export function registerTools(server, { cfg, projects, jobs, goals, integrations
   server.registerTool = (name, config, handler) => origRegister(name, config, async (args, extra) => {
     if (cfg.execution_branch && ['execute_integration', 'publish_integration'].includes(name)) return fail(new Error(`This demo publishes only to ${cfg.execution_branch}; integration branches are disabled.`));
     if (cfg.execution_branch && ['compose_redeploy','compose_restart','compose_stop','compose_up'].includes(name)) return fail(new Error('Demo deployment requires the shared build lock and current release configuration; use the demo deployment workflow.'));
+    if (deploymentOf(cfg) && ['start_experiment', 'apply_experiment', 'clone_project'].includes(name)) return fail(new Error(`${name} is not available on this deployment (${deploymentOf(cfg).name || 'profile'}): jobs here work on each project's line and publish to ${deploymentOf(cfg).push_branch} only. Use start_task.`));
     const t0 = Date.now();
     const r = await operations.run(name, args, () => handler(args, extra));
     const msg = `tool ${name} ${r?.isError ? 'error' : 'ok'} ${Date.now() - t0}ms${r?.isError ? `: ${String(r.content?.[0]?.text || '').slice(0, 200)}` : ''}`;
@@ -59,10 +61,10 @@ export function registerTools(server, { cfg, projects, jobs, goals, integrations
         has_claude_setup: p.has_claude_setup, claude_md: p.claude_md || undefined, agents_md: p.agents_md || undefined, preflight: p.preflight || undefined,
         agents: p.agents.length ? p.agents.map(a => a.name) : undefined,
         compose: p.compose.length ? p.compose.map(c => c.file) : undefined,
-        overrides: p.overrides,
+        line: p.line, overrides: p.overrides,
       }));
     }
-    return ok({ workspace_root: cfg.workspace_root, count: out.length, projects: out, note: verbose ? undefined : 'compact view; pass verbose=true for paths, agent descriptions and compose detail' });
+    return ok({ workspace_root: cfg.workspace_root, deployment: deploymentSummary(cfg), count: out.length, projects: out, note: verbose ? undefined : 'compact view; pass verbose=true for paths, agent descriptions and compose detail' });
   }));
 
   server.registerTool('clone_project', {
@@ -124,7 +126,8 @@ export function registerTools(server, { cfg, projects, jobs, goals, integrations
     const clash = r.concurrent_on_project
       ? ` ⚠ ${r.project} already has ${r.concurrent_on_project.count} other job(s) in flight — they cannot see each other's findings, and both are billed. Mention this to the user.`
       : '';
-    return ok(r, `job ${r.job_id} ${r.state} (${r.mode} mode on ${r.project}, base ${r.base_branch || 'HEAD snapshot'}, ${r.engine === 'codex' ? 'codex ' : ''}model ${r.model} — ${r.model_reason}${r.effort ? `; effort ${r.effort} — ${r.effort_reason}` : ''}).${r.cost_note ? ` ${r.cost_note}` : ''}${clash}${r.deploys_when_done ? ' Deploys to the demo when done.' : ''}${r.waiting_for ? ` Queued behind ${r.waiting_for}; it starts by itself.` : ''} Poll get_task_status with this job_id.`);
+    const dep = deploymentOf(cfg);
+    return ok(r, `job ${r.job_id} ${r.state} (${r.mode} mode on ${r.project}, base ${dep ? 'the project\'s line' : r.base_branch || 'HEAD snapshot'}, ${r.engine === 'codex' ? 'codex ' : ''}model ${r.model} — ${r.model_reason}${r.effort ? `; effort ${r.effort} — ${r.effort_reason}` : ''}).${r.cost_note ? ` ${r.cost_note}` : ''}${clash}${r.deploys_when_done ? ` Deploys to ${dep?.site || 'the demo'} when done.` : ''}${dep && r.note ? ` ${r.note}` : ''}${r.waiting_for ? ` Queued behind ${r.waiting_for}; it starts by itself.` : ''} Poll get_task_status with this job_id.`);
   }, 'start_task'));
 
   server.registerTool('continue_task', {
