@@ -1,6 +1,6 @@
 // Model tier selection. Policy lives in config (models.tiers / models.escalation); this module
 // just applies it and explains the choice. Canonical ids were confirmed against Claude Code 2.1.251:
-//   --model opus  -> claude-opus-5      --model fable -> claude-fable-5-1
+//   --model opus  -> claude-opus-5      --model fable -> claude-fable-5-1 (the complex tier now names claude-fable-5-2)
 // Claude Code accepts those aliases too, but config should carry the canonical ids.
 import { DEFAULTS } from './config.js';
 

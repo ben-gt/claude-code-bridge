@@ -67,11 +67,11 @@
         ]
       },
       "complex": {
-        "model": "claude-fable-5-1",
+        "model": "claude-fable-5-2",
         "max_cost_usd": 20,
         "aliases": [
           "fable",
-          "fable-5-1"
+          "fable-5-2"
         ],
         "effort": "high"
       }

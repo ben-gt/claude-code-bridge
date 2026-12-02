@@ -106,7 +106,8 @@ export const DEFAULTS = {
   // Model tiers. Names are policy; ids were confirmed against Claude Code 2.1.251
   // and the live Models API on 2026-09-02. Change here, not in code.
   //
-  // claude-fable-5-1 (Claude Fable 5.1, released 2026-08-28) supersedes
+  // claude-fable-5-2 (Claude Fable 5.2) replaced 5.1 here on 2026-12-02; not yet run
+  // through the bridge. The notes below were checked for 5.1. It supersedes
   // claude-fable-5 on the complex tier: 1M context, 128K max output, and all
   // five effort levels (low/medium/high/xhigh/max) per its Models API
   // capabilities. It is the most expensive model here by a wide margin, which
@@ -126,7 +127,7 @@ export const DEFAULTS = {
     tiers: {
       fast: { model: 'claude-haiku-4-5', max_cost_usd: 2, aliases: ['haiku', 'fast'], effort: 'low' },
       default: { model: 'claude-opus-5', max_cost_usd: 5, aliases: ['opus'], effort: 'medium' },
-      complex: { model: 'claude-fable-5-1', max_cost_usd: 12, aliases: ['fable', 'fable-5-1'], effort: 'high' },
+      complex: { model: 'claude-fable-5-2', max_cost_usd: 12, aliases: ['fable', 'fable-5-2'], effort: 'high' },
     },
     // Crude, explainable escalation triggers — expected to be tuned.
     escalation: {

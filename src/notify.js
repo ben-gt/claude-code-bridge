@@ -40,7 +40,7 @@ function goalLabel(goal) {
   return first ? (first.length > 60 ? first.slice(0, 60).trim() + '\u2026' : first) : shortId(goal.id);
 }
 
-// "claude-fable-5-1" reads as noise next to a project name; "fable-5-1" does not.
+// "claude-fable-5-2" reads as noise next to a project name; "fable-5-2" does not.
 const shortModel = m => String(m || '').replace(/^claude-/, '').replace(/^anthropic\//, '');
 
 const oneLine = (s, n = 220) => {

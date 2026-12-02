@@ -202,7 +202,7 @@ Model choice is bridge policy, not something the caller has to decide. Two tiers
 | Tier | Model (confirmed on Claude Code 2.1.240) | Ceiling |
 |---|---|---|
 | `default` | `claude-opus-5` (`--model opus`) | `$5` |
-| `complex` | `claude-fable-5` (`--model fable`) | `$12` |
+| `complex` | `claude-fable-5-2` (`--model fable`) | `$12` |
 
 Selection order: **explicit `model` argument always wins** (tier name, configured id/alias, or any raw model string — including choosing the cheaper tier for a heavy task) → project `tier` override → default tier → escalate to the complex tier if *any* trigger fires. Cost ceiling precedence: explicit `max_cost_usd` > project `max_cost_usd` > the tier's ceiling.
 
