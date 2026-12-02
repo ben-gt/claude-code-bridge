@@ -493,7 +493,7 @@ async function experiment(m, job) {
     say(`-- attempt ${n}: agent turn (budget $${budget}${session ? `, resuming ${session}` : ''})`);
     const spentBefore = job.cost_usd || 0;
     const sessionBefore = job.session_cost_usd || 0;
-    const exit = await m.spawnClaude(job, args, { timeoutMs: within(o.attempt_minutes * 60_000) });
+    const exit = await m.spawnAgent(job, args, { timeoutMs: within(o.attempt_minutes * 60_000) });
     // A session reports spend for its whole life; a session that did not carry over starts again from nothing.
     if ((job.session_cost_usd || 0) < sessionBefore) costBase = spentBefore;
     job.cost_usd = round4(costBase + (job.session_cost_usd || 0));

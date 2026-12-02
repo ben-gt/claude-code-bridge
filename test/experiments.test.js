@@ -31,7 +31,7 @@ function fixture(t, { remote = false, demo = true } = {}) {
     execFileSync('git', ['init', '--bare', '-q', '-b', BRANCH, origin]);
     git('remote', 'add', 'origin', origin); git('push', '-qu', 'origin', BRANCH);
   }
-  const cfg = { ...structuredClone(DEFAULTS), workspace_root: root, data_dir: path.join(root, '.jobs'), execution_branch: demo ? BRANCH : undefined };
+  const cfg = { ...structuredClone(DEFAULTS), workspace_root: root, data_dir: path.join(root, '.jobs'), execution_branch: demo ? BRANCH : undefined, default_engine: 'claude' };
   cfg.models.tiers.default.max_cost_usd = 10;
   const m = new JobManager(cfg, {}, { log: { info() {}, error() {}, warn() {} } });
   m.pump = () => {};
@@ -51,7 +51,7 @@ const spec = extra => ({ project: 'app', objective: 'Make the value smaller', me
 async function experiment(f, args, turns) {
   const calls = [];
   let spent = 0;
-  f.m.spawnClaude = async (job, cliArgs, opts) => {
+  f.m.spawnAgent = async (job, cliArgs, opts) => {
     const n = calls.length;
     calls.push({ args: cliArgs, opts, prompt: cliArgs[cliArgs.indexOf('-p') + 1] });
     f.m.handleEvent(job, JSON.stringify({ type: 'system', subtype: 'init', session_id: 'session-1', model: 'claude-opus-5' }));

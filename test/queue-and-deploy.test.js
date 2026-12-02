@@ -30,7 +30,7 @@ function fixture(t, { projects = ['app'], remote = true } = {}) {
     }
     repos[name] = { repo, git, commit: (file, content) => { fs.writeFileSync(path.join(repo, file), content); git('add', file); git('commit', '-qm', file); return git('rev-parse', 'HEAD'); } };
   }
-  const cfg = { ...structuredClone(DEFAULTS), workspace_root: root, data_dir: path.join(root, '.jobs'), execution_branch: BRANCH };
+  const cfg = { ...structuredClone(DEFAULTS), workspace_root: root, data_dir: path.join(root, '.jobs'), execution_branch: BRANCH, default_engine: 'claude' };
   const m = new JobManager(cfg, {}, { log: { info() {}, error() {}, warn() {} } });
   t.after(() => { for (const timer of m.writeTimers.values()) clearTimeout(timer); });
   return { m, cfg, root, ...repos.app, repos };
@@ -47,7 +47,7 @@ test('a second job on a busy project queues behind the first and starts by itsel
   f.cfg.limits.max_concurrent_jobs = 3;
   const order = [];
   let release;
-  f.m.spawnClaude = async job => { order.push(job.id); await new Promise(r => { release = r; }); result(f.m, job, 'done'); return { code: 0 }; };
+  f.m.spawnAgent = async job => { order.push(job.id); await new Promise(r => { release = r; }); result(f.m, job, 'done'); return { code: 0 }; };
   const first = await f.m.start({ project: 'app', prompt: 'First', mode: 'execute' });
   for (let i = 0; i < 100 && !order.length; i++) await new Promise(r => setTimeout(r, 20));
   assert.equal(f.m.get(first.job_id).state, 'running');
@@ -84,7 +84,7 @@ test('jobs on different projects still run side by side', async t => {
   const f = fixture(t, { projects: ['app', 'other'] });
   f.cfg.limits.max_concurrent_jobs = 3;
   const running = new Set();
-  f.m.spawnClaude = async job => { running.add(job.id); await new Promise(() => {}); };
+  f.m.spawnAgent = async job => { running.add(job.id); await new Promise(() => {}); };
   const a = await f.m.start({ project: 'app', prompt: 'A', mode: 'plan' });
   const b = await f.m.start({ project: 'other', prompt: 'B', mode: 'plan' });
   for (let i = 0; i < 100 && running.size < 2; i++) await new Promise(r => setTimeout(r, 20));
@@ -99,7 +99,7 @@ test('a queued job that finds strangers\' edits in the checkout fails with a nam
   const { job_id } = await f.m.start({ project: 'app', prompt: 'Fix', mode: 'execute' });
   const j = f.m.get(job_id); j.state = 'running';
   fs.writeFileSync(path.join(f.repo, 'theirs.txt'), 'somebody else');
-  f.m.spawnClaude = () => { throw new Error('must not run'); };
+  f.m.spawnAgent = () => { throw new Error('must not run'); };
   await f.m.runJob(j);
   assert.equal(j.state, 'failed');
   assert.equal(j.error_code, 'dirty_tree');
@@ -113,7 +113,7 @@ test('parked edits that no longer apply are left on their ref and the agent is t
   const start = async (opts, script) => {
     const r = opts.job_id ? await f.m.continueJob(opts) : await f.m.start({ project: 'app', mode: 'execute', ...opts });
     const j = f.m.get(r.job_id); j.state = 'running';
-    f.m.spawnClaude = async (job, args) => (await script(job, args)) || { code: 0 };
+    f.m.spawnAgent = async (job, args) => (await script(job, args)) || { code: 0 };
     await f.m.runJob(j);
     return j;
   };
@@ -144,7 +144,7 @@ function deployFixture(t, script) {
 async function executeJob(f, script, opts = {}) {
   const { job_id, ...rest } = await f.m.start({ project: 'app', prompt: 'Fix', mode: 'execute', ...opts });
   const j = f.m.get(job_id); j.state = 'running';
-  f.m.spawnClaude = async job => (await script(job)) || { code: 0 };
+  f.m.spawnAgent = async job => (await script(job)) || { code: 0 };
   await f.m.runJob(j);
   return Object.assign(j, { _start: rest });
 }
@@ -198,7 +198,7 @@ test('a stopped job does not deploy, and its continuation deploys once the work 
   assert.equal(stopped.deploy, undefined);
   const r = await f.m.continueJob({ job_id: stopped.id });
   const next = f.m.get(r.job_id); next.state = 'running';
-  f.m.spawnClaude = async job => { f.commit('part.txt', 'whole'); result(f.m, job, 'Finished.'); return { code: 0 }; };
+  f.m.spawnAgent = async job => { f.commit('part.txt', 'whole'); result(f.m, job, 'Finished.'); return { code: 0 }; };
   await f.m.runJob(next);
   assert.equal(next.state, 'completed');
   assert.equal(next.deploy.state, 'deployed');

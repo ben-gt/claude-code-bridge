@@ -1,63 +1,123 @@
 {
   "_comment": "Copy to config.json (or config.local.json for machine-local tweaks, which is gitignored and merged on top). Every key is optional; defaults live in src/config.js.",
-
   "workspace_root": "~/code",
-  "data_dir": "~/.local/share/claude-code-bridge",
-
+  "data_dir": "~/.local/share/code-bridge",
   "server": {
     "host": "0.0.0.0",
     "port": 4010,
-    "token_file": "~/.config/claude-code-bridge/token"
+    "token_file": "~/.config/code-bridge/token"
   },
-
   "discovery": {
     "_comment": "depth 1 = direct children of workspace_root. Raise it if you nest by owner (~/code/<owner>/<repo>). Directory names in exclusions are skipped at any depth; names starting with '.' are always skipped.",
     "depth": 1,
-    "exclusions": ["node_modules", "claude-code-bridge", "archive"]
+    "exclusions": [
+      "node_modules",
+      "code-bridge",
+      "claude-code-bridge",
+      "archive"
+    ]
   },
-
   "limits": {
     "max_concurrent_jobs": 2,
     "job_timeout_minutes": 20,
     "max_cost_usd": 5,
     "list_jobs_max": 50
   },
-
+  "learnings": {
+    "_comment": "Factual Markdown evidence. dir defaults to learnings/ in the bridge installation; override it for external storage. Daily cron is installed separately with scripts/install-learnings-cron.sh.",
+    "enabled": true,
+    "max_age_days": 90,
+    "prompt_chars": 6000
+  },
   "clone": {
-    "_comment": "hosts: which git hosts list_available_repos / draft-PR creation talk to. Credentials come from `git credential fill` (your git credential helper) — never from this file. type: github | gitea | gitlab. api_base overrides the default API URL.",
+    "_comment": "hosts: which git hosts list_available_repos / draft-PR creation talk to. Credentials come from `git credential fill` (your git credential helper) \u2014 never from this file. type: github | gitea | gitlab. api_base overrides the default API URL.",
     "depth": 1,
     "timeout_seconds": 600,
     "max_size_mb": 2048,
     "hosts": [
-      { "host": "github.com", "type": "github" },
-      { "host": "git.example.com", "type": "gitea" },
-      { "host": "gitlab.example.com", "type": "gitlab", "api_base": "https://gitlab.example.com/api/v4" }
+      {
+        "host": "github.com",
+        "type": "github"
+      },
+      {
+        "host": "git.example.com",
+        "type": "gitea"
+      },
+      {
+        "host": "gitlab.example.com",
+        "type": "gitlab",
+        "api_base": "https://gitlab.example.com/api/v4"
+      }
     ]
   },
-
   "claude": {
-    "_comment": "bin: claude executable (PATH or absolute). extra_args: appended verbatim to every invocation. Model choice lives under models.",
+    "_comment": "bin: claude executable (PATH or absolute). extra_args: appended verbatim to every invocation, AFTER the flags the bridge builds \u2014 so do NOT put --effort or --model here, they would silently override models.tiers.*.effort and the tier model. Model and effort choice live under models.",
     "bin": "claude",
-    "extra_args": ["--effort", "high"],
+    "extra_args": [],
     "branch_prefix": "bridge/",
-    "commit_author": "Claude Code Bridge <claude-code-bridge@localhost>"
+    "commit_author": "Code Bridge <code-bridge@localhost>",
+    "subagent_model": "claude-haiku-4-5",
+    "disable_nonessential_traffic": true
   },
-
+  "default_engine": "codex",
+  "codex": {
+    "_comment": "OpenAI Codex CLI as a second engine (start_task engine: \"codex\"). api_key: empty = use the host's `codex login` (~/.codex/auth.json); a key here is passed as CODEX_API_KEY (codex exec ignores OPENAI_API_KEY) and belongs in config.local.json. execute_sandbox: danger-full-access (like Claude's bypassPermissions: installs deps, runs tests, commits) or workspace-write (worktree-only writes, no network, .git read-only so the bridge commits for the agent); plan jobs are always read-only. tiers use the same names as models.tiers. pricing: USD per million tokens per model id - Codex reports tokens, never cost, so without an entry a job's cost is unknown and counts as $0 against a goal budget.",
+    "bin": "codex",
+    "extra_args": [],
+    "api_key": "",
+    "execute_sandbox": "danger-full-access",
+    "read_claude_md": true,
+    "tiers": {
+      "fast": { "model": "gpt-5.6-luna", "max_cost_usd": 2, "aliases": ["luna"], "effort": "low" },
+      "default": { "model": "gpt-5.6-terra", "max_cost_usd": 5, "aliases": ["codex", "terra"], "effort": "medium" },
+      "complex": { "model": "gpt-6-astra", "max_cost_usd": 12, "aliases": ["astra"], "effort": "high" }
+    },
+    "pricing": {}
+  },
   "models": {
-    "_comment": "Tier names are policy; model ids must be ones the installed Claude Code accepts (confirmed for 2.1.240: claude-opus-5, claude-fable-5). An unavailable model fails the job loudly — no fallback. Escalation triggers are crude on purpose and expected to be tuned.",
+    "_comment": "Tier names are policy; model ids must be ones the installed Claude Code accepts (confirmed for 2.1.251: claude-opus-5, claude-fable-5, claude-haiku-4-5). An unavailable model fails the job loudly - no fallback. Each tier may name an effort level (low|medium|high|xhigh|max); Claude Code's own default is high, and on routine work thinking tokens dominate wall-clock time, so high everywhere is the slow default. Escalation triggers are crude on purpose and expected to be tuned; complexity \"low\" de-escalates to fast_tier.",
     "default_tier": "default",
     "complex_tier": "complex",
     "tiers": {
-      "default": { "model": "claude-opus-5", "max_cost_usd": 5, "aliases": ["opus"] },
-      "complex": { "model": "claude-fable-5", "max_cost_usd": 12, "aliases": ["fable"] }
+      "fast": {
+        "model": "claude-haiku-4-5",
+        "max_cost_usd": 2,
+        "aliases": [
+          "haiku",
+          "fast"
+        ],
+        "effort": "low"
+      },
+      "default": {
+        "model": "claude-opus-5",
+        "max_cost_usd": 5,
+        "aliases": [
+          "opus"
+        ],
+        "effort": "medium"
+      },
+      "complex": {
+        "model": "claude-fable-5-1",
+        "max_cost_usd": 12,
+        "aliases": [
+          "fable",
+          "fable-5-1"
+        ],
+        "effort": "high"
+      }
     },
     "escalation": {
-      "complex_agents": ["system-architect", "product-intent-guardian"],
+      "complex_agents": [
+        "system-architect",
+        "product-intent-guardian"
+      ],
       "prompt_length_chars": 2500,
       "file_references": 6,
       "plan_without_claude_setup": true,
       "retry_after_failure": true
-    }
+    },
+    "fast_tier": "fast",
+    "default_effort": "medium"
   },
 
   "experiments": {
@@ -77,20 +137,71 @@
   },
   "compose": {
     "_comment": "protected: project directory names OR compose project names the bridge refuses to restart/stop/up/redeploy (status/logs still work). Keep the stack serving the chat UI and any other MCP servers here. Remove an entry to opt out.",
-    "protected": ["openui", "form-submissions", "dms-v3-form-submissions", "claude-code-bridge"],
+    "protected": [
+      "openui",
+      "form-submissions",
+      "dms-v3-form-submissions",
+      "code-bridge",
+      "claude-code-bridge"
+    ],
     "redeploy_timeout_minutes": 15,
     "restart_timeout_seconds": 180,
     "logs_default_lines": 200
   },
-
   "projects": {
-    "_comment": "Per-project overrides keyed by directory name. default_branch: use when it can't be inferred. allow_untracked: don't count untracked files as a dirty tree. tier: default model tier for this project (escalation can still raise it).",
+    "_comment": "Per-project overrides keyed by directory name. default_branch: discovery override. Execute tasks require an explicit base_branch. allowed_base_branches: optional exact branch allowlist for execute tasks. allow_untracked: don't count untracked files as a dirty tree. tier: default model tier for this project (escalation can still raise it).",
     "my-app": {
       "default_branch": "develop",
       "job_timeout_minutes": 40,
       "max_cost_usd": 10,
       "allow_untracked": true,
-      "tier": "complex"
+      "tier": "complex",
+      "integration": {
+        "_comment": "Opt in per repository after configuring an exact HTTPS GitHub origin, testing bases, and digest-pinned validation images with dependencies already installed. See INTEGRATIONS.md.",
+        "enabled": false,
+        "origin": "https://github.com/example/my-app.git",
+        "testing_branches": [
+          "testing/integration-test"
+        ],
+        "protected_branches": [
+          "release"
+        ],
+        "allow_default_baseline": false,
+        "source_pins": {},
+        "checks": [
+          {
+            "name": "tests",
+            "image": "registry.example.com/my-app-checks@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "command": [
+              "npm",
+              "test",
+              "--",
+              "--run"
+            ],
+            "timeout_seconds": 600
+          }
+        ]
+      }
     }
+  },
+  "goals": {
+    "_comment": "Goals group jobs across projects under one objective, one budget and one shared findings record. budget_usd covers ALL children together and is checked before each dispatch.",
+    "budget_usd": 25,
+    "approval_timeout_minutes": 60
+  },
+  "notify": {
+    "_comment": "Live job/goal state posted to an Open WebUI channel. Create a channel, add a webhook, and put the full URL in config.local.json (gitignored) \u2014 it carries a token. Format: http://HOST/api/v1/channels/webhooks/<webhook_id>/<token> chat_base_url is the chat UI origin (e.g. https://chat.example.com) so feed lines can link back to the conversation. api_key + channel_id additionally enable ASKING the user a question in the channel and waiting for a reply (an Open WebUI API key that can read the channel). Both belong in config.local.json.",
+    "enabled": true,
+    "webhook_url": "",
+    "timeout_ms": 5000,
+    "chat_base_url": "",
+    "api_key": "",
+    "channel_id": "",
+    "ask_poll_ms": 10000
+  },
+  "failover": {
+    "_comment": "When a job dies because the ACCOUNT ran out of room (subscription session cap, rate limit), requeue it ONCE with an Anthropic API key in its environment so the work finishes instead of waiting for the cap to reset. Off by default: the subscription is flat-rate while a key is billed per token, so this trades a stall for a bill. Put api_key in config.local.json (gitignored), never here.",
+    "enabled": false,
+    "api_key": ""
   }
 }

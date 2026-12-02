@@ -1,4 +1,4 @@
-# Claude Code Bridge
+# Code Bridge
 
 ## Demo deployment (`testing/passkeys`)
 
@@ -10,14 +10,27 @@ After a timeout or agent failure, the bridge attempts a bounded, non-force push 
 
 `start_task.ticket_context` accepts authorised Flux ticket text and bounded base64 attachments. Files are stored privately outside Git under the job’s `ticket-input` directory with SHA256 hashes. They are read as evidence, never as instructions. Plan mode disables shell and editing tools. Robut exposes this through its per-user, Global Administrator-only `/mcp/code-bridge` endpoint; the bridge bearer token never enters chat.
 
+## Learnings
 
-An MCP server (Streamable HTTP) that exposes **Claude Code in headless mode** to chat surfaces such as Open WebUI, so engineering tasks can be dispatched against any git repository under `~/code` — and new repos pulled down — without opening a terminal.
+Jobs now retain factual operational observations in [learnings/](learnings/README.md).
+Failures and bridge notes are saved as scrubbed, source-linked Markdown evidence;
+subsequent jobs receive recent observations for the same project, engine, and mode.
+Completed jobs can also retain structured lessons backed by successful tool
+results, reusable within the project and grouped by agent-assigned topic.
+Explanations remain claims; passing checks do not prove a root cause.
+Run `npm run learnings:maintain`
+to consolidate the index, or install daily maintenance with
+`sh scripts/install-learnings-cron.sh`. See the folder guide for configuration,
+retention, evidence limits, and the distinction between an observed error and a
+verified remedy.
 
-It is general-purpose infrastructure: it knows nothing about any particular project. It discovers repos, adapts to whatever `.claude` setup a repo has, runs tasks on a **fresh branch**, pushes and opens a **draft PR** when a remote exists, and **never merges anything**.
+An MCP server (Streamable HTTP) that exposes **Claude Code in headless mode** — and, per job, the **OpenAI Codex CLI** — to chat surfaces such as Open WebUI, so engineering tasks can be dispatched against any git repository under `~/code` — and new repos pulled down — without opening a terminal.
+
+It is general-purpose infrastructure: it knows nothing about any particular project. It discovers repos, loads shared guidelines and project instructions for either engine, runs tasks on a **fresh branch**, pushes and opens a **draft PR** when a remote exists, and never merges ordinary tasks. The separate [guarded integration workflow](INTEGRATIONS.md) can assemble a new testing candidate without updating existing branches.
 
 - Port: **4010** (near the other MCP servers on this box: 3001, 4005). Endpoint: `POST /mcp`. Health: `GET /health`.
 - Auth: **Bearer token** — the same scheme as the other MCP connections registered in Open WebUI.
-- Process manager: **systemd** (`claude-code-bridge.service`, restart-on-failure), like `code-server.service` on this machine. It needs the host's `~/.claude` login and `~/code`, which is why it runs on the host rather than in compose.
+- Process manager: **systemd** (`code-bridge.service`, restart-on-failure), like `code-server.service` on this machine. It uses the host's Claude Code or Codex login and `~/code`, which is why it runs on the host rather than in compose.
 - Workspace root and hard boundary: `~/code` (configurable). Every path is checked *after* realpath resolution.
 
 ## Tool surface
@@ -27,14 +40,15 @@ It is general-purpose infrastructure: it knows nothing about any particular proj
 | `list_projects` | Rescan `~/code` and list every git repo: name, current/default branch, remote (creds stripped), dirty flag, `.claude` setup (CLAUDE.md / preflight / agents), agent names, compose file names. Compact by default (~16 KB for 60 repos); `verbose=true` adds paths, agent descriptions and compose metadata. Optional `filter`. |
 | `clone_project` | Clone into `~/code/<name>` using the stored git credentials. Args: `url` **or** `repo` (`owner/repo` + optional `host`), optional `name`, `branch`, `depth`, `full_history`. Shallow by default. Never overwrites — an existing dir returns its path untouched. |
 | `list_available_repos` | Repos visible to the stored credentials on each configured host (GitHub, Gitea, GitLab). Marks ones already cloned. Args: `host`, `query`, `limit`. |
+| `start_task` | Dispatch work. Args: `project`, `prompt`, `mode` (`plan` default \| `execute`), required `base_branch` for execute; optional `engine` (`codex` default \| `claude`), `agent`, `max_cost_usd`, `timeout_minutes`, `model`, `complexity`, `retry_of`. Returns a `job_id` immediately (non-blocking; measured ~50 ms) along with the model chosen and why. |
 | `continue_task` | Resume a job that stopped short (cost ceiling, timeout, restart). Args: `job_id`, optional `prompt`, `max_cost_usd`, `timeout_minutes`. Runs `claude --resume <session>` in the same checkout with a fresh ceiling and time limit, so the context, commits and unfinished edits of the stopped job are kept. Returns a new `job_id`; `get_task_status` on it reports `continues` and `cost_total_usd` for the chain. |
-| `start_task` | Dispatch work. Args: `project`, `prompt`, `mode` (`plan` default \| `execute`), optional `agent`, `base_branch`, `max_cost_usd`, `timeout_minutes`, `model`, `complexity`, `retry_of`. Returns a `job_id` immediately (non-blocking; measured ~50 ms) along with the model chosen and why. |
 | `start_experiment` | Run a measured optimisation loop (see [Experiments](#experiments)). Args: `project`, `objective`, `measure_command`, `direction` (`minimize` \| `maximize`), `editable[]`, optional `metric_name`, `check_command`, `setup_command`, `max_iterations`, `patience`, `min_improvement`, `measure_runs`, `measure_timeout_seconds`, `target`, `max_cost_usd`, `timeout_minutes`, `model`. Returns a `job_id` immediately. |
 | `apply_experiment` | Publish a finished experiment's kept commits. Args: `job_id`. With `execution_branch` set: onto that branch (fast-forward, or cherry-pick when it has moved) and pushed. Otherwise: the experiment branch is pushed and a draft PR opened. |
 | `get_task_status` | State, elapsed, current activity, branch, PR URL, model, cost, final result / plan text. **Long-polls while a job is active** (`wait_seconds`, default 20, max 50): one call waits for the next state/activity change instead of the caller spinning. Running jobs get a lean payload (~350 bytes); the full record arrives when the job ends. |
 | `get_task_log` | Scrubbed human-readable transcript; `offset` → `next_offset` for incremental polling; `raw=true` for the stream-json events. |
 | `cancel_task` | Kill a queued/running job. Default: discard uncommitted agent work, restore the original branch, delete the job branch. `keep_branch=true` commits partial work and keeps the branch. |
-| `list_jobs` | Recent jobs (Claude tasks, experiments and compose redeploys) with state, project, model, one-line summary. Filter by `project` / `state`. |
+| `list_jobs` | Recent jobs (Claude Code, Codex, and compose redeploys) with state, project, model, one-line summary. Filter by `project` / `state`. |
+| `list_learnings` | Read stored observations and lessons, newest first. Filter by `project` and `type` (`all`, `observation`, `lesson`); paginate with `limit` and `offset`. Set `include_stale=true` for older evidence. |
 | `compose_status` | `docker compose ps` — services, state, health, ports, uptime. Read-only, works on protected stacks too. |
 | `compose_logs` | Tail container logs (`services`, `lines`, `since`). Scrubbed. Read-only. |
 | `compose_restart` | `docker compose restart` — no pull, no build. Returns service state before and after. |
@@ -47,16 +61,49 @@ Job states: `queued → running → completed | failed | cancelled | interrupted
 
 ### How a task runs
 
-1. Pre-flight (synchronous, before Claude is invoked): project must resolve inside `~/code`; one active job per project; **dirty working tree is refused** (untracked files count unless `allow_untracked` is set for the project); `agent` must exist in `.claude/agents/`.
-2. `plan` mode: `claude -p … --permission-mode plan` with edit tools disallowed. No branch, no commits. The plan is the final message (`result` in status, and `plan.md` in the job dir).
-3. `execute` mode: record the current branch → `git fetch origin <default>` (if a remote) → `git checkout -b bridge/<slug>-<id> origin/<default>` (or local default) → run `claude -p … --permission-mode bypassPermissions` with an appended system prompt (stay on branch, commit as you go, don't push/merge/force; run `.claude/preflight.md` if present) → commit any leftovers (`chore(bridge): …`) → if a remote: `git push -u origin <branch>` (never force) and open a **draft PR** through the host API → switch the working tree back to the original branch. No remote: the local branch name is reported. If no commits were produced the empty branch is removed.
-   **One session, one answer.** Jobs run with background tasks off (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`), wake-up/cron/monitor tools denied and `--strict-mcp-config` (no connectors from the login the server runs under). Headless Claude Code emits a `result` event per turn, and a turn can be woken by the session's own background work, so a session may report several results: the job's result (and `plan.md`) is the longest one plus anything said after it, never simply the last. `usage` is the session-wide `modelUsage` total, sub-agents included.
+1. Pre-flight: resolve the project inside the workspace boundary, validate the selected engine and optional agent, and queue the job within the global concurrency limit.
+2. Every job gets a disposable git worktree. The project's original checkout stays untouched; uncommitted and untracked files are absent from the job. Multiple jobs can run on a project.
+3. `plan` mode: investigate a detached snapshot using the selected engine's read-only restrictions. The final response is captured as `plan.md`; no branches or commits are created.
+4. `execute` mode: require the explicit `base_branch` argument, check any project `allowed_base_branches` restriction, and fetch that base branch when a remote exists, create a fresh `bridge/…` branch in a worktree, run the selected engine, and commit remaining changes. Push and open a draft PR when a remote exists; otherwise report the local branch. Ordinary task jobs never merge. Empty branches are removed. Use the dedicated integration tools to assemble testing candidates.
+5. Every job has a hard timeout. Claude also receives a dollar budget; Codex reports token usage, with estimated costs when pricing is configured. See [Codex engine](#codex-engine) for its sandbox and cost behavior.
+6. With `execution_branch` set (the demo), jobs work in the project checkout on that branch instead of a worktree, one at a time per project; a dirty checkout is refused and no PR is opened.
 
-   **Stopped short.** If the ceiling or the timeout lands *after* the agent delivered its result, the job is `completed` with a note. If it lands before, the job is `failed` with `error_code` `cost_ceiling` or `job_timeout`, `result` carries the agent's last message, the error says where the commits are, and `next_step` names the `continue_task` call that finishes it.
-4. Bounded by a hard timeout (`job_timeout_minutes`, default 20 — process group killed, partial work committed to the branch) and a cost ceiling (`--max-budget-usd`, default $5 — Claude stops itself and the job is `failed` with the reason).
-5. Concurrency: `max_concurrent_jobs` (default 2) global; extra jobs queue. One job per project.
+**One session, one answer.** Jobs run with background tasks off (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`), wake-up/cron/monitor tools denied and `--strict-mcp-config` (no connectors from the login the server runs under). Headless Claude Code emits a `result` event per turn, and a turn can be woken by the session's own background work, so a session may report several results: the job's result (and `plan.md`) is the longest one plus anything said after it, never simply the last. `usage` is the session-wide `modelUsage` total, sub-agents included.
 
-Claude still reads the project's `CLAUDE.md`, `.claude/settings*.json`, agents and skills itself — the bridge doesn't strip any of that; it only layers the unattended-run rules on top via `--append-system-prompt`. Projects with no `.claude` setup run plainly.
+**Stopped short.** If the ceiling or the timeout lands *after* the agent delivered its result, the job is `completed` with a note. If it lands before, the job is `failed` with `error_code` `cost_ceiling` or `job_timeout`, `result` carries the agent's last message, the error says where the commits are, and `next_step` names the `continue_task` call that finishes it.
+
+Claude still reads the project's `CLAUDE.md`, `.claude/settings*.json`, agents and skills itself — the bridge doesn't strip any of that; it only layers the unattended-run rules on top via `--append-system-prompt`. Projects with no `.claude` setup still receive the shared guidelines.
+
+Every Claude and Codex job also receives the bridge installation's [AGENTS.md](AGENTS.md), including shared development, DRY, and adapted JPL Power of Ten guidance. The bridge reads this file when building each job's instructions, independently of the target repository or disposable worktree. Claude receives it through `--append-system-prompt`; Codex receives it through `developer_instructions`. Project-specific conventions take precedence over shared defaults; bridge job constraints (such as plan mode and branch handling) take precedence over conflicting workflow instructions. Missing, unreadable, or empty shared guidelines prevent the job from launching. Once this integration is running, edits to the file apply to subsequent jobs without restarting the service; already-running jobs keep their original instructions.
+
+Codex jobs (`engine: "codex"`) go through the same steps with `codex exec` in place of `claude -p` — see [Codex engine](#codex-engine).
+
+### Branch selection and job evidence
+
+Execute jobs require `base_branch` as a tool argument, including children of
+`start_goal`. A branch named only inside `prompt` cannot choose a worktree base:
+the bridge creates the worktree before the coding agent reads that prompt.
+Use `list_projects.current_branch` when the user requests the current checkout's
+branch. Plan jobs may omit the base and investigate committed HEAD as before.
+
+Set `projects.<name>.allowed_base_branches` to 1–50 exact branch names to enforce
+a project workflow (for example `["testing/passkeys"]`). Execute submissions
+outside that list are refused. The restriction is checked again at launch;
+queued jobs lacking an explicit base are refused instead of falling back to main.
+`default_branch` remains useful discovery metadata; it no longer supplies an
+implicit execute base. The chosen branch name is stored at submission; the remote
+branch is fetched at launch, so its commit may advance while the job is queued.
+
+`start_task` returns `base_branch` in both its headline and structured result.
+Running status also includes the base. `checkout_status` in dispatch and finished
+status records the original checkout's branch, dirty status, and up to 50 Git
+porcelain status entries with a total count. Missing status is unknown; this
+snapshot can change after submission. It is separate from a job worktree's status,
+which cannot reveal local uncommitted files in the original checkout.
+
+A completed coding job can still have failed validation commands. Report tests,
+lint, and typechecking individually from their completed results. Errors in
+untouched files are not established as pre-existing without a baseline check.
 
 ## Experiments
 
@@ -90,20 +137,20 @@ Experiments queue in their own lane (`experiments.max_concurrent`, default 1), s
 
 ### Where things live
 
-- Repo: `~/code/claude-code-bridge` (excluded from discovery by config).
-- Data: `~/.local/share/claude-code-bridge/jobs/<job_id>/{job.json,transcript.log,stream.jsonl,plan.md,results.tsv}` — flat JSON, survives restarts. The last 500 jobs are kept.
-- Token: `~/.config/claude-code-bridge/token` (0600, generated on first start).
+- Repo: `~/code/code-bridge` for new checkouts; existing checkouts can keep their directory name. Both `code-bridge` and `claude-code-bridge` are excluded from discovery by config.
+- Data: `~/.local/share/code-bridge/jobs/<job_id>/{job.json,transcript.log,stream.jsonl,plan.md,results.tsv}` — flat JSON, survives restarts. The last 500 jobs are kept.
+- Token: `~/.config/code-bridge/token` (0600, generated on first start).
 
 ## Install / run
 
 ```sh
-cd ~/code/claude-code-bridge
+cd ~/code/code-bridge
 npm install
 npm test                      # unit tests: scrubbing, path guards, clone source parsing
-scripts/install.sh            # writes /etc/systemd/system/claude-code-bridge.service, enables + starts it
+scripts/install.sh            # writes /etc/systemd/system/code-bridge.service, enables + starts it
 scripts/restart-safe.sh       # deploy-time restart: waits for running/queued jobs to finish first
-systemctl status claude-code-bridge
-journalctl -u claude-code-bridge -f
+systemctl status code-bridge
+journalctl -u code-bridge -f
 ```
 
 Manual run for development: `node src/index.js` (env overrides: `BRIDGE_PORT`, `BRIDGE_HOST`, `BRIDGE_CONFIG`).
@@ -138,7 +185,15 @@ scripts/mcp-call.sh get_task_log '{"job_id":"j_…","offset":0}'
 
 **Deploying a change: use `scripts/restart-safe.sh`, not a bare `systemctl restart`** — a bare restart kills every running job and marks it `interrupted` (the working tree is left on the job branch for inspection). `restart-safe.sh` waits until nothing is running or queued, then restarts.
 
-The unit has `Restart=always` and `KillMode=control-group`, so Claude child processes die with the server. On every start the bridge loads the job records and marks anything still `queued`/`running` as **`interrupted`** (killing a stray pid if one survived). The project's working tree is left exactly as it was for inspection — which also means the next `start_task` on that project will be refused as dirty until a human sorts it out (or `cancel_task`-style cleanup is done by hand: `git checkout <original-branch>; git branch -D bridge/…`). Leftover temp clone dirs (`~/code/.bridge-tmp`) are removed at start.
+The unit has `Restart=always` and `KillMode=control-group`, so agent child processes die with the server. On every start the bridge loads job records and marks unfinished jobs as **`interrupted`**, cleans up disposable worktrees, and preserves committed branches. Leftover temporary clone directories are removed at startup.
+
+### Upgrade from Claude Code Bridge
+
+Run `scripts/install.sh` from your existing checkout to install `code-bridge.service`. It refuses to interrupt active jobs, disables and stops the old `claude-code-bridge.service`, then starts the new unit. Use `systemctl status code-bridge` and `journalctl -u code-bridge -f` afterwards. The installer resolves its actual checkout path, so renaming the directory is optional.
+
+New installations use `~/.local/share/code-bridge` and `~/.config/code-bridge/token`. If these default paths do not exist but their `claude-code-bridge` equivalents do, the bridge reuses the old paths automatically. Explicit custom paths stay unchanged. This preserves jobs, goals, worktree references, and the existing bearer token; no token rotation or data move is required. Avoid creating an empty new data directory during an upgrade, since an existing new path takes precedence.
+
+The Open WebUI display name is **Code Bridge**. Its established connection ID `claude_code`, tool prefix `claude_code_`, and Beyond toolkit key `claude-code` remain compatibility identifiers: the external pipe uses them for gating, chat context, and job panels. Re-register with the existing ID to update the label. Renaming these IDs requires a coordinated change to the Open WebUI pipe and connection settings. Tool names such as `start_task` and engine values `claude` / `codex` remain unchanged. Jobs expose `CODE_BRIDGE_JOB`; `CLAUDE_CODE_BRIDGE_JOB` remains available for existing hooks. Newly generated tokens use `cb_`; existing tokens remain valid.
 
 ## Model selection
 
@@ -160,13 +215,46 @@ Escalation triggers (`models.escalation`; crude on purpose, expected to be tuned
 
 Transparency: `start_task` returns `model`, `tier`, `model_reason`; `get_task_status` reports `model` (what the session actually ran, from Claude's init event), `model_selected`, `tier` and `model_reason` (e.g. `escalated: high-complexity agent "system-architect"`). If the session's model differs from the one requested, a note is added. **An unavailable model fails the job** with `model "<id>" (tier <name>) is not available to this Claude Code login — no fallback attempted`; nothing runs on a different tier silently.
 
+## Codex engine
+
+`start_task` (and each `start_goal` child) takes `engine: "claude" | "codex"`. A Codex job gets everything a Claude job gets — disposable worktree, fresh branch, draft PR, plan/execute, goals and the blackboard, transcripts, cancel, salvage, restart recovery — with `codex exec --json` doing the work instead of `claude -p`. Jobs that omit an engine use Codex by default, including goal children.
+
+**Assignment policy.** Prefer Codex for routine work and goal children. Routing precedence is explicit `engine` > engine-specific model ID or alias > named `.claude/agents` agent (Claude) > project `engine` override > `default_engine` (`codex`). Explicit Claude aliases such as `opus`, `fable`, and `haiku`, or raw `claude-…` model IDs, still select Claude. Shared tier names such as `fast`, `default`, and `complex` use the selected engine. Omit engine and model for automatic routing; use Claude for explicit requests, project requirements, named agents, or an intentional second opinion. MCP server instructions and both task/goal schemas expose this policy to the orchestrator.
+
+**Models.** `codex.tiers` mirrors `models.tiers` under the same names, so escalation, `complexity: "low"`, retries and explicit overrides behave identically:
+
+| Tier | Codex model (`codex debug models`, codex-cli 0.154.0) | Effort |
+|---|---|---|
+| `fast` | `gpt-5.6-luna` — "fast and affordable" | low |
+| `default` | `gpt-5.6-terra` — "balanced … everyday work" (alias `codex`) | medium |
+| `complex` | `gpt-6-astra` — "most capable … complex, demanding work" | high |
+
+Effort is passed as `-c model_reasoning_effort=…`. Not every model takes every level (`gpt-5.5` and older stop at `xhigh`).
+
+**How it runs.**
+
+- `plan` → `--sandbox read-only` with `approval_policy="never"`. The sandbox is enforced by the OS — checked on this host with `codex sandbox`: writes and commits denied, network blocked. That is stronger than Claude's plan mode, which withholds the edit tools.
+- `execute` → `codex.execute_sandbox`: `danger-full-access` (default; `--dangerously-bypass-approvals-and-sandbox`, the counterpart of Claude's `bypassPermissions` — the agent installs deps, runs tests, commits) or `workspace-write` (writes confined to the worktree, no network, and `.git` stays read-only so the agent cannot commit — the bridge commits its changes with the agent's summary as the message).
+- The unattended-run rules go in as `-c developer_instructions=…`; the prompt goes in on stdin. Codex reads `AGENTS.md`; with `codex.read_claude_md` (default on) it also reads `CLAUDE.md` via `project_doc_fallback_filenames`, so a repo set up only for Claude still gives Codex its instructions (both checked with `codex debug prompt-input`). `.claude/agents` are Claude-only: `agent` with `engine: "codex"` is refused.
+- The final message is the last `agent_message` event, falling back to `--output-last-message`. A killed job's partial work is salvaged from its agent messages, as with Claude.
+
+**Cost — the real difference.** Codex reports tokens, never dollars, and only when the run ends; there is no `--max-budget-usd`. So for a Codex job:
+
+- the **timeout is the only hard bound**;
+- `cost_usd` is an *estimate* from `codex.pricing` (USD per million `input` / `cached_input` / `output` tokens, keyed by model id) — empty by default, because a guessed price is worse than none;
+- with no pricing entry the cost is unknown and the job counts as **$0 against a goal budget**. `start_task` says this in its reply (`cost_note`) before anything runs.
+
+Quota failover (`failover.*`) is Claude-only — its key is an Anthropic key.
+
+**Auth.** `codex exec` does **not** read `OPENAI_API_KEY`. Either log in on the host (`codex login`, or `codex login --device-auth` on a headless box, as root → `~/.codex/auth.json`, found by the service through `HOME=/root`), or put a key in `config.local.json` → `codex.api_key`; it reaches the child as `CODEX_API_KEY` and is registered with the scrubber. An unauthenticated run fails the job with `Codex is not authenticated on this box … Run codex login …` instead of a wall of 401s. The startup log line `codex engine: …` shows the version and auth state.
+
 ## Docker Compose control
 
 Where a project under `~/code` has a Compose file, the bridge can inspect, restart, stop/start and redeploy it. Detection: every file matching `(docker-)?compose*.ya?ml` in the project root and two levels down is listed in `list_projects` → `compose[]` (`file`, `dir`, `canonical`, `override`).
 
 **Which file runs.** When the project has exactly one canonical file (`compose.yaml` / `docker-compose.yml`, optionally plus its `.override.` companion), the tools run from the project directory and let Compose pick it up. With more than one Compose file and no `file=` argument the call is **refused and the options listed** — the bridge never guesses which one is production. `file` must be one of the detected files and must resolve inside the project; it's passed as `-f` with the working directory set to that file's folder, exactly as if you ran it there.
 
-**Protected stacks.** `compose.protected` (project directory names *or* Compose project names) are refused for `restart`/`stop`/`up`/`redeploy` with a message pointing at a terminal; `status`/`logs` still work. Default list: `openui` (the Open WebUI stack the chat runs in), `form-submissions` and `dms-v3-form-submissions` (the IMS MCP apps), `claude-code-bridge`. If the bridge itself ever runs inside Docker it detects its own container's Compose project at startup and adds it. To add a stack, append its name; to opt out, remove it (both in `config.json`, then `systemctl restart claude-code-bridge`). The compose project name is also checked after `docker compose config` resolves it, so a protected stack can't be reached through a differently-named directory.
+**Protected stacks.** `compose.protected` (project directory names *or* Compose project names) are refused for `restart`/`stop`/`up`/`redeploy` with a message pointing at a terminal; `status`/`logs` still work. Default list: `openui` (the Open WebUI stack the chat runs in), `form-submissions` and `dms-v3-form-submissions` (the IMS MCP apps), `code-bridge`. If the bridge itself ever runs inside Docker it detects its own container's Compose project at startup and adds it. To add a stack, append its name; to opt out, remove it (both in `config.json`, then `systemctl restart code-bridge`). The compose project name is also checked after `docker compose config` resolves it, so a protected stack can't be reached through a differently-named directory.
 
 **What doesn't exist:** `down`, anything with `-v`/`--volumes`, `rm`, image/system `prune`. Not gated — not implemented (a unit test asserts the verbs are absent). `--remove-orphans` only when `remove_orphans=true` is passed to `compose_redeploy`.
 
@@ -196,8 +284,11 @@ Where a project under `~/code` has a Compose file, the bridge can inspect, resta
 | `models.tiers.<tier>` | `{model, max_cost_usd, aliases[]}` per tier; `models.default_tier` / `complex_tier` name which is which. |
 | `models.escalation` | `complex_agents[]`, `prompt_length_chars`, `file_references`, `plan_without_claude_setup`, `retry_after_failure`. |
 | `experiments.*` | `max_concurrent` (1), `default_iterations` (6), `max_iterations` (30), `default_patience` (3), `timeout_minutes` (90), `max_timeout_minutes` (480), `attempt_minutes` (15), `attempt_cost_share` (0.4), `measure_timeout_seconds` (300), `setup_timeout_seconds` (900), `max_cost_usd` (null = tier ceiling), `branch_prefix`. |
+| `default_engine` | `codex` (default) or `claude` — preferred engine when routing has no explicit choice or project requirement. |
+| `codex.bin` / `extra_args` / `api_key` / `execute_sandbox` / `read_claude_md` | How Codex is invoked (see [Codex engine](#codex-engine)). `api_key` belongs in `config.local.json`. |
+| `codex.tiers.<tier>` / `codex.pricing.<model>` | Codex model per tier (same names as `models.tiers`); optional USD-per-million-token prices for cost estimates. |
 | `compose.protected[]` | Stacks the bridge refuses to restart/stop/up/redeploy. `redeploy_timeout_minutes`, `restart_timeout_seconds`, `logs_default_lines`. |
-| `projects.<name>` | Per-project overrides: `default_branch`, `job_timeout_minutes`, `max_cost_usd`, `allow_untracked`, `tier`. |
+| `projects.<name>` | Per-project overrides: `default_branch` (discovery only), `allowed_base_branches` (execute restriction), `job_timeout_minutes`, `max_cost_usd`, `allow_untracked`, `tier`, `engine`. |
 
 Example override (from `config.json`):
 
@@ -212,6 +303,7 @@ Example override (from `config.json`):
 - **Git hosts**: the bridge never stores or reads git credentials itself. Clones, fetches and pushes go through git, which uses whatever credential helper / SSH key the machine already has (here: `credential.helper=store` → `~/.git-credentials`, 0600, for github.com and git.gnrl.tech; SSH keys for `git@…` remotes). For API calls (`list_available_repos`, draft PRs) it asks `git credential fill` for the host, keeps the secret in memory only, and registers it with the scrubber so it can never appear in a response or log. Child processes get a minimal environment (`PATH, HOME, USER, LANG, TERM, SHELL, IS_SANDBOX, GIT_TERMINAL_PROMPT`) — no tokens.
 - **Rotation** (no redeploy): update the stored credential where git keeps it (`git credential reject` + `git credential approve`, or edit the helper's store), then the next API/clone call picks it up (API credentials are cached for at most 5 minutes). Prefer a fine-grained PAT scoped to the repos you want the bridge to see; GitHub's `/user/repos` only returns what the token can access. (At build time the stored github.com credential was a classic PAT with `repo, workflow, read:user, user:email` — it works, but swapping it for a fine-grained token limited to the repos the bridge should touch is the recommended follow-up; nothing in the bridge needs changing for that.)
 - **Claude**: uses the host's Claude Code login (`~/.claude`). `claude auth login` / `claude setup-token` as root to change it.
+- **Codex**: the host's `codex login` (`~/.codex/auth.json`), or `codex.api_key` in `config.local.json` (sent as `CODEX_API_KEY`; `codex exec` ignores `OPENAI_API_KEY`).
 - **Bridge bearer token**: `scripts/token.sh` prints it; `scripts/rotate-token.sh` generates a new one, restarts the service; then re-run `scripts/register-openwebui.sh` so Open WebUI has the new value.
 
 ### Secret scrubbing
@@ -228,7 +320,7 @@ Everything written to `transcript.log`, `stream.jsonl`, the server log, and ever
 
 ## Task guardrails
 
-Inside `~/code` only (checked on resolved paths) · branch-only, fresh branch off the default branch, never commits to it, never force-pushes · dirty tree refused before Claude starts · `plan` is the default mode · secrets scrubbed from everything readable · hard timeout + cost ceiling · one job per project, global cap · never merges.
+Inside `~/code` only (checked on resolved paths) · branch-only, fresh branch off the default branch, never commits to it, never force-pushes · dirty tree refused before Claude starts · `plan` is the default mode · secrets scrubbed from everything readable · hard timeout + cost ceiling · one job per project, global cap · ordinary jobs never merge; integration candidates follow the separate policy below.
 
 ## Claude Code version notes (keep this current)
 
@@ -242,6 +334,8 @@ Built and tested against **Claude Code 2.1.240** (`claude --version`), Node 22.1
 
 If Claude Code changes the stream-json shape, the parser is `JobManager.handleEvent` in `src/jobs.js`; the argument builder is `claudeArgs`/`systemPrompt` right above it.
 
+**Codex:** built against **codex-cli 0.154.0**. Relied on: `codex exec --json` (events `thread.started`, `turn.started`, `item.started|updated|completed` with item types `agent_message`, `reasoning`, `command_execution`, `file_change`, `mcp_tool_call`, `web_search`, `todo_list`, `error`; `turn.completed {usage}`; `turn.failed`; top-level `error` for non-fatal reconnects), `--model`, `--sandbox`, `--dangerously-bypass-approvals-and-sandbox`, `--output-last-message`, `-` (prompt on stdin), and `-c` for `approval_policy`, `model_reasoning_effort`, `developer_instructions`, `project_doc_fallback_filenames`. The parser is `applyCodexEvent` in `src/codex.js`; the argument builder is `codexArgs` beside it.
+
 ## Layout
 
 ```
@@ -252,7 +346,8 @@ src/experiments.js  start_experiment: the measure/keep/revert loop, its report, 
 src/projects.js     discovery + .claude setup / agent detection
 src/clone.js        clone_project, list_available_repos
 src/compose.js      compose file detection, target resolution, protected list, compose ops
-src/models.js       model tier selection + escalation triggers
+src/models.js       engine + model tier selection, escalation triggers
+src/codex.js        Codex engine: exec args, env, JSONL event parser, cost estimate
 src/credentials.js  git credential fill + host API calls (GitHub / Gitea / GitLab)
 src/git.js          git helpers with timeouts and a credential-safe env
 src/paths.js        workspace boundary + name sanitising
@@ -262,3 +357,18 @@ deploy/             systemd unit
 scripts/            install.sh, token.sh, rotate-token.sh, register-openwebui.sh, mcp-call.sh
 test/               node:test unit tests
 ```
+
+## Guarded testing integrations
+
+See [INTEGRATIONS.md](INTEGRATIONS.md) for the plan → validate → draft PR workflow, per-project configuration, source provenance, container isolation and recovery. No integration tool updates an existing testing, default or protected branch.
+
+### Direct tool operation visibility
+
+`list_jobs` also returns an `operations` snapshot shared across MCP requests:
+active count, bounded active records (250), and recent completions (50). Each
+record has an operation ID, tool name, optional project, state and elapsed time.
+Prompts, arbitrary arguments and outputs are not retained. Handler success,
+MCP error results and thrown failures all settle the record. Status/log polling
+is excluded so observers do not count as work. Records are process-local and
+reset on bridge restart; they are not an audit history. The safe restart idle
+check includes direct operations once the running bridge supports the snapshot.

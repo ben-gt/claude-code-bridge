@@ -9,14 +9,14 @@ import {DEFAULTS} from '../src/config.js';
 import {describeProject} from '../src/projects.js';
 import {registerTools} from '../src/tools.js';
 function fixture(t){
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'demo-bridge-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));const repo=path.join(root,'app');fs.mkdirSync(repo);const git=(...a)=>execFileSync('git',a,{cwd:repo,encoding:'utf8'}).trim();git('init','-q','-b','testing/passkeys');git('config','user.name','Test');git('config','user.email','test@example.invalid');fs.writeFileSync(path.join(repo,'file.txt'),'before');git('add','.');git('commit','-qm','initial');const cfg={...structuredClone(DEFAULTS),workspace_root:root,data_dir:path.join(root,'.jobs'),execution_branch:'testing/passkeys'};const m=new JobManager(cfg,{}, {log:{info(){},error(){},warn(){}}});m.pump=()=>{};t.after(()=>{for(const timer of m.writeTimers.values())clearTimeout(timer);});return {m,git,repo};
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'demo-bridge-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));const repo=path.join(root,'app');fs.mkdirSync(repo);const git=(...a)=>execFileSync('git',a,{cwd:repo,encoding:'utf8'}).trim();git('init','-q','-b','testing/passkeys');git('config','user.name','Test');git('config','user.email','test@example.invalid');fs.writeFileSync(path.join(repo,'file.txt'),'before');git('add','.');git('commit','-qm','initial');const cfg={...structuredClone(DEFAULTS),workspace_root:root,data_dir:path.join(root,'.jobs'),execution_branch:'testing/passkeys',default_engine:'claude'};const m=new JobManager(cfg,{}, {log:{info(){},error(){},warn(){}}});m.pump=()=>{};t.after(()=>{for(const timer of m.writeTimers.values())clearTimeout(timer);});return {m,git,repo};
 }
 test('demo rejects other base branches before starting',async t=>{const {m}=fixture(t);for(const base_branch of ['main','master','feature/x'])await assert.rejects(m.start({project:'app',prompt:'Fix',mode:'execute',base_branch}),/only permits/);});
 test('plan mode disables shell writes as well as edit tools',async t=>{const {m}=fixture(t);const r=await m.start({project:'app',prompt:'Review'});const args=m.claudeArgs(m.jobs.get(r.job_id),{remote:false});assert.ok(args.includes('Bash'));assert.ok(args.includes('Write'));assert.ok(args.includes('Edit'));});
 test('queued ticket evidence persists across service restart and is passed to Claude',async t=>{const {m}=fixture(t);const r=await m.start({project:'app',prompt:'Review',ticket_context:{ticket_id:'JERYYMKT',text:'Details',attachments:[{filename:'proof.txt',data_base64:Buffer.from('proof').toString('base64')}]}});const j=m.jobs.get(r.job_id);assert.equal(fs.readFileSync(path.join(j.ticket_input.directory,'1-proof.txt'),'utf8'),'proof');assert.ok(m.claudeArgs(j,{remote:false}).includes(j.ticket_input.directory));const restored=new JobManager(m.cfg,{}, {log:{info(){},warn(){},error(){}}});restored.init();assert.equal(restored.jobs.get(j.id).ticket_input.ticket_id,'JERYYMKT');});
-test('execute keeps testing branch and records local commits without a PR',async t=>{const {m,git,repo}=fixture(t);const r=await m.start({project:'app',prompt:'Fix JERYYMKT',mode:'execute'});const j=m.jobs.get(r.job_id);j.state='running';m.spawnClaude=async()=>{fs.writeFileSync(path.join(repo,'file.txt'),'after');return {code:0};};m.openDraftPr=()=>{throw new Error('Must never create a PR');};await m.runJob(j);assert.equal(j.state,'completed');assert.equal(j.branch,'testing/passkeys');assert.equal(j.commits,1);assert.equal(git('branch','--show-current'),'testing/passkeys');assert.equal(git('branch','--list').includes('bridge/'),false);});
-test('empty job keeps the demo branch',async t=>{const {m,git}=fixture(t);const r=await m.start({project:'app',prompt:'Check',mode:'execute'});const j=m.jobs.get(r.job_id);j.state='running';m.spawnClaude=async()=>({code:0});await m.runJob(j);assert.equal(j.commits,0);assert.equal(git('branch','--show-current'),'testing/passkeys');});
-test('queued jobs cannot commit changes someone added after queueing',async t=>{const {m,repo}=fixture(t);const r=await m.start({project:'app',prompt:'Check',mode:'execute'});const j=m.jobs.get(r.job_id);j.state='running';fs.writeFileSync(path.join(repo,'other.txt'),'preserve');m.spawnClaude=()=>{throw new Error('Must not run');};await m.runJob(j);assert.equal(j.state,'failed');assert.equal(fs.readFileSync(path.join(repo,'other.txt'),'utf8'),'preserve');});
+test('execute keeps testing branch and records local commits without a PR',async t=>{const {m,git,repo}=fixture(t);const r=await m.start({project:'app',prompt:'Fix JERYYMKT',mode:'execute'});const j=m.jobs.get(r.job_id);j.state='running';m.spawnAgent=async()=>{fs.writeFileSync(path.join(repo,'file.txt'),'after');return {code:0};};m.openDraftPr=()=>{throw new Error('Must never create a PR');};await m.runJob(j);assert.equal(j.state,'completed');assert.equal(j.branch,'testing/passkeys');assert.equal(j.commits,1);assert.equal(git('branch','--show-current'),'testing/passkeys');assert.equal(git('branch','--list').includes('bridge/'),false);});
+test('empty job keeps the demo branch',async t=>{const {m,git}=fixture(t);const r=await m.start({project:'app',prompt:'Check',mode:'execute'});const j=m.jobs.get(r.job_id);j.state='running';m.spawnAgent=async()=>({code:0});await m.runJob(j);assert.equal(j.commits,0);assert.equal(git('branch','--show-current'),'testing/passkeys');});
+test('queued jobs cannot commit changes someone added after queueing',async t=>{const {m,repo}=fixture(t);const r=await m.start({project:'app',prompt:'Check',mode:'execute'});const j=m.jobs.get(r.job_id);j.state='running';fs.writeFileSync(path.join(repo,'other.txt'),'preserve');m.spawnAgent=()=>{throw new Error('Must not run');};await m.runJob(j);assert.equal(j.state,'failed');assert.equal(fs.readFileSync(path.join(repo,'other.txt'),'utf8'),'preserve');});
 
 function remoteFixture(t) {
   const f = fixture(t);
@@ -53,7 +53,7 @@ test('diverged checkout rebases, preserves original commits and publishes even w
   const local = f.localCommit('local.txt', 'completed work');
   const remote = f.remoteCommit('remote.txt', 'concurrent work');
   let launched = false;
-  f.m.spawnClaude = async () => { launched = true; return {code: 0}; };
+  f.m.spawnAgent = async () => { launched = true; return {code: 0}; };
   const j = await execute(f);
   assert.equal(launched, true);
   assert.equal(j.state, 'completed');
@@ -69,7 +69,7 @@ test('diverged checkout rebases, preserves original commits and publishes even w
 test('behind-only checkout advances before agent starts', async t => {
   const f = remoteFixture(t);
   const remote = f.remoteCommit('remote.txt', 'new');
-  f.m.spawnClaude = async () => { assert.equal(f.git('rev-parse', 'HEAD'), remote); return {code: 0}; };
+  f.m.spawnAgent = async () => { assert.equal(f.git('rev-parse', 'HEAD'), remote); return {code: 0}; };
   const j = await execute(f);
   assert.equal(j.state, 'completed');
   assert.equal(j.rescue_ref, null);
@@ -78,7 +78,7 @@ test('behind-only checkout advances before agent starts', async t => {
 test('ahead-only checkout publishes commits stranded by an earlier job', async t => {
   const f = remoteFixture(t);
   const local = f.localCommit('local.txt', 'saved');
-  f.m.spawnClaude = async () => ({code: 0});
+  f.m.spawnAgent = async () => ({code: 0});
   const j = await execute(f);
   assert.equal(j.pushed, true);
   assert.equal(f.remoteHead(), local);
@@ -88,7 +88,7 @@ test('conflicting rebase restores checkout, reports named error and never starts
   const f = remoteFixture(t);
   const local = f.localCommit('file.txt', 'local conflict');
   f.remoteCommit('file.txt', 'remote conflict');
-  f.m.spawnClaude = async () => { assert.fail('must not launch'); };
+  f.m.spawnAgent = async () => { assert.fail('must not launch'); };
   const j = await execute(f);
   assert.equal(j.state, 'failed');
   assert.equal(j.error_code, 'checkout_rebase_conflict');
@@ -106,7 +106,7 @@ test('fetch failure is actionable and leaves the checkout intact', async t => {
   const f = remoteFixture(t);
   const head = f.git('rev-parse', 'HEAD');
   f.git('remote', 'set-url', 'origin', path.join(path.dirname(f.repo), 'missing.git'));
-  f.m.spawnClaude = async () => { assert.fail('must not launch'); };
+  f.m.spawnAgent = async () => { assert.fail('must not launch'); };
   const j = await execute(f);
   assert.equal(j.error_code, 'checkout_fetch_failed');
   assert.equal(f.git('rev-parse', 'HEAD'), head);
@@ -115,7 +115,7 @@ test('fetch failure is actionable and leaves the checkout intact', async t => {
 test('timeout pushes existing commits and parks unfinished staged and untracked work on a ref', async t => {
   const f = remoteFixture(t);
   let completed;
-  f.m.spawnClaude = async () => {
+  f.m.spawnAgent = async () => {
     completed = f.localCommit('done.txt', 'tested work');
     fs.writeFileSync(path.join(f.repo, 'file.txt'), 'unfinished');
     f.git('add', 'file.txt');
@@ -140,7 +140,7 @@ test('timeout pushes existing commits and parks unfinished staged and untracked 
 test('timeout without commits parks partial edits and does not push', async t => {
   const f = remoteFixture(t);
   const head = f.remoteHead();
-  f.m.spawnClaude = async () => { fs.writeFileSync(path.join(f.repo, 'file.txt'), 'partial'); return {timedOut: true}; };
+  f.m.spawnAgent = async () => { fs.writeFileSync(path.join(f.repo, 'file.txt'), 'partial'); return {timedOut: true}; };
   const j = await execute(f);
   assert.equal(j.commits, 0);
   assert.notEqual(j.pushed, true);
@@ -152,7 +152,7 @@ test('timeout without commits parks partial edits and does not push', async t =>
 test('timeout push rejection keeps commits and timeout reason with publication diagnostics', async t => {
   const f = remoteFixture(t);
   let local;
-  f.m.spawnClaude = async () => {
+  f.m.spawnAgent = async () => {
     local = f.localCommit('done.txt', 'completed');
     f.remoteCommit('concurrent.txt', 'remote advanced during agent work');
     return {timedOut: true};
@@ -164,7 +164,7 @@ test('timeout push rejection keeps commits and timeout reason with publication d
   assert.match(j.error, /timed out.*publication_failed/);
   assert.equal(f.git('rev-parse', 'HEAD'), local);
   assert.notEqual(f.remoteHead(), local);
-  f.m.spawnClaude = async () => ({code: 0});
+  f.m.spawnAgent = async () => ({code: 0});
   const retry = await execute(f);
   assert.equal(retry.state, 'completed');
   assert.equal(retry.pushed, true);
@@ -202,7 +202,7 @@ test('pre-existing Git operation is preserved instead of being aborted by prefli
   const state = path.join(f.repo, '.git', 'rebase-merge');
   fs.mkdirSync(state);
   fs.writeFileSync(path.join(state, 'marker'), 'existing operation');
-  f.m.spawnClaude = async () => { assert.fail('must not launch'); };
+  f.m.spawnAgent = async () => { assert.fail('must not launch'); };
   const j = await execute(f);
   assert.equal(j.error_code, 'checkout_operation_in_progress');
   assert.equal(fs.readFileSync(path.join(state, 'marker'), 'utf8'), 'existing operation');

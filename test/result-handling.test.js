@@ -26,7 +26,7 @@ function fixture(t, { remote = false } = {}) {
     execFileSync('git', ['init', '--bare', '-q', '-b', 'testing/passkeys', origin]);
     git('remote', 'add', 'origin', origin); git('push', '-qu', 'origin', 'testing/passkeys');
   }
-  const cfg = { ...structuredClone(DEFAULTS), workspace_root: root, data_dir: path.join(root, '.jobs'), execution_branch: 'testing/passkeys' };
+  const cfg = { ...structuredClone(DEFAULTS), workspace_root: root, data_dir: path.join(root, '.jobs'), execution_branch: 'testing/passkeys', default_engine: 'claude' };
   const m = new JobManager(cfg, {}, { log: { info() {}, error() {}, warn() {} } });
   m.pump = () => {};
   t.after(() => { for (const timer of m.writeTimers.values()) clearTimeout(timer); });
@@ -44,7 +44,7 @@ const budgetStop = (m, job, cost = 5.0677) => m.handleEvent(job, JSON.stringify(
 async function run(f, mode, script) {
   const { job_id } = await f.m.start({ project: 'app', prompt: 'Fix', mode });
   const j = f.m.get(job_id); j.state = 'running';
-  f.m.spawnClaude = async job => (await script(job)) || { code: 0 };
+  f.m.spawnAgent = async job => (await script(job)) || { code: 0 };
   await f.m.runJob(j);
   return j;
 }
@@ -191,7 +191,7 @@ test('continue_task resumes the stopped session with its unfinished edits in pla
   assert.equal(f.m.get(first.id).continued_by, next.id);
   assert.equal(r.spent_so_far_usd, 5.0677);
   let args;
-  f.m.spawnClaude = async (job, a) => {
+  f.m.spawnAgent = async (job, a) => {
     args = a;
     assert.equal(fs.readFileSync(path.join(f.repo, 'wip.txt'), 'utf8'), 'unfinished', 'parked edit is back before the session resumes');
     assert.match(a[a.indexOf('--append-system-prompt') + 1], /uncommitted edits put back/);
