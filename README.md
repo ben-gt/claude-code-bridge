@@ -414,5 +414,15 @@ its own fixes, for example) sets a `deployment` block in `config.local.json` ins
 - **Deploy command** additionally receives `BRIDGE_PUSH_BRANCH`, `BRIDGE_LINE_WORKTREE`, `BRIDGE_REPO_PATH`,
   `BRIDGE_START_SHA` (where the line was before the job) and `BRIDGE_DEPLOYMENT`.
 
+- **Worktrees and engines.** Under a profile the per-job disposable worktree (`data_dir/worktrees`) is not
+  used: the bridge's working copy is the project's one checkout for jobs, so jobs on a project take turns
+  (as with `execution_branch`), unfinished edits of a stopped job are parked at `refs/bridge/parked/<job>`,
+  and `continue_task` resumes a Claude session in the same working copy. Codex jobs follow the same line
+  and publication. Codex drops `*KEY*` variables from its shell by default, which would drop the push
+  block's `GIT_CONFIG_KEY_<n>`, so under a profile Codex runs with
+  `shell_environment_policy.ignore_default_excludes=true` and an explicit exclude list
+  (`CODEX_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`). In the `workspace-write` sandbox the bridge
+  commits Codex's changes and publishes them to the line.
+
 Removing the block (and setting `execution_branch` again) restores the original behaviour. Tests:
 `test/deployment-line.test.js`.

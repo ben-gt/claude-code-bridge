@@ -29,6 +29,9 @@ const flat = s => String(s ?? '').replace(/\s+/g, ' ').trim();
 // TOML is what `-c key=value` parses. Checked with multi-line text and quotes.
 export const tomlString = s => JSON.stringify(String(s));
 
+// Never handed to the agent's shell, even when the default KEY/SECRET/TOKEN excludes are switched off.
+export const CODEX_SHELL_EXCLUDES = ['CODEX_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY'];
+
 export const SANDBOXES = ['read-only', 'workspace-write', 'danger-full-access'];
 
 /** Sandbox a job runs under. Plan jobs are read-only, enforced by the OS rather
@@ -40,7 +43,7 @@ export function codexSandbox(cfg, mode) {
   return s;
 }
 
-export function codexArgs(job, cfg, { instructions, lastMessageFile } = {}) {
+export function codexArgs(job, cfg, { instructions, lastMessageFile, env = {} } = {}) {
   const c = cfg.codex || {};
   const args = ['exec', '--json', '--color', 'never'];
   if (job.model_selected) args.push('--model', job.model_selected);
@@ -56,6 +59,12 @@ export function codexArgs(job, cfg, { instructions, lastMessageFile } = {}) {
   }
   if (job.effort_selected) args.push('-c', `model_reasoning_effort=${tomlString(job.effort_selected)}`);
   if (c.read_claude_md !== false) args.push('-c', 'project_doc_fallback_filenames=["CLAUDE.md"]');
+  // Codex drops variables whose names contain KEY, SECRET or TOKEN from the agent's shell by default, which
+  // would drop GIT_CONFIG_KEY_<n> (a deployment profile's push block, see deployment.js jobGitEnv) and leave
+  // git with a GIT_CONFIG_COUNT it cannot satisfy. Keep them, but never pass an API key into the shell.
+  if (Object.keys(env).some(k => /^GIT_CONFIG_KEY_/.test(k))) {
+    args.push('-c', 'shell_environment_policy.ignore_default_excludes=true', '-c', `shell_environment_policy.exclude=${JSON.stringify(CODEX_SHELL_EXCLUDES)}`);
+  }
   if (instructions) args.push('-c', `developer_instructions=${tomlString(instructions)}`);
   if (lastMessageFile) args.push('--output-last-message', lastMessageFile);
   if (Array.isArray(c.extra_args)) args.push(...c.extra_args);

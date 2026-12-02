@@ -10,6 +10,7 @@ import { JobManager } from '../src/jobs.js';
 import { DEFAULTS } from '../src/config.js';
 import { setPushGuard, run } from '../src/git.js';
 import { assertPushAllowed, assertDeployAllowed, validateDeployment, jobGitEnv, workingCopyPath } from '../src/deployment.js';
+import { codexArgs } from '../src/codex.js';
 
 const ORIGINAL = 'testing/passkeys';
 const PUSH = 'feature/copy';
@@ -236,3 +237,122 @@ test('the bridge itself cannot push anywhere else, and a push from the agent\'s 
   assert.equal(workingCopyPath(f.cfg, 'app'), f.work);
 });
 
+// ---------- Codex engine under a deployment profile ----------
+
+const codexSays = (m, job, text) => {
+  m.handleCodexEvent(job, JSON.stringify({ type: 'thread.started', thread_id: 't1' }));
+  m.handleCodexEvent(job, JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } }));
+  m.handleCodexEvent(job, JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 5, output_tokens: 5 } }));
+};
+
+test('Codex keeps the push block in its shell (default KEY excludes off) but never an API key; nothing changes without a profile', () => {
+  const cfg = { ...structuredClone(DEFAULTS), clone: { hosts: [{ host: 'github.com', type: 'github' }] }, deployment: { name: 'copy', push_branch: PUSH } };
+  const env = jobGitEnv(cfg);
+  assert.ok(Object.keys(env).some(k => /^GIT_CONFIG_KEY_/.test(k)));
+  const job = { mode: 'execute', model_selected: 'gpt-x', sandbox: 'danger-full-access' };
+  const args = codexArgs(job, cfg, { instructions: 'x', env });
+  const i = args.indexOf('shell_environment_policy.ignore_default_excludes=true');
+  assert.ok(i > 0 && args[i - 1] === '-c', 'default excludes (*KEY*, *SECRET*, *TOKEN*) are switched off so GIT_CONFIG_KEY_<n> reaches the shell');
+  const ex = args.find(a => a.startsWith('shell_environment_policy.exclude='));
+  assert.ok(ex, 'an explicit exclude list replaces them');
+  const excluded = JSON.parse(ex.slice(ex.indexOf('=') + 1));
+  for (const k of ['CODEX_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY']) assert.ok(excluded.includes(k), `${k} never reaches the agent's shell`);
+  assert.equal(args[args.length - 1], '-', 'prompt still on stdin');
+  // No profile: no push block, so Codex keeps its default policy (upstream behaviour unchanged).
+  const plain = codexArgs(job, { ...structuredClone(DEFAULTS) }, { instructions: 'x', env: jobGitEnv({ ...structuredClone(DEFAULTS) }) });
+  assert.ok(!plain.some(a => a.startsWith('shell_environment_policy')));
+});
+
+test('a Codex execute job under a profile runs on the line with the push block, is merged ff and pushed to the push branch only', async t => {
+  const f = fixture(t);
+  const originalBefore = f.originSha(ORIGINAL);
+  // A stand-in codex binary: records its argv and environment, tries to push from its own shell, commits, and reports.
+  const bin = path.join(f.root, 'fake-codex.sh');
+  const dump = path.join(f.root, 'codex-run');
+  fs.writeFileSync(bin, `#!/bin/sh
+cat > /dev/null
+printf '%s\\n' "$@" > ${dump}.args
+env > ${dump}.env
+if git push -q origin HEAD:refs/heads/${PUSH} 2>/dev/null || git push -q origin HEAD:refs/heads/${ORIGINAL} 2>/dev/null; then echo pushed > ${dump}.push; else echo blocked > ${dump}.push; fi
+echo from-codex > codex.txt
+git -c user.name=Agent -c user.email=agent@example.invalid add codex.txt
+git -c user.name=Agent -c user.email=agent@example.invalid commit -qm codex
+echo '{"type":"thread.started","thread_id":"th1"}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"Codex did it."}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":5}}'
+`, { mode: 0o755 });
+  f.cfg.codex = { ...f.cfg.codex, bin, api_key: 'sk-test-not-real' };
+  const started = await f.m.start({ project: 'app', prompt: 'Codex change', mode: 'execute', engine: 'codex', base_branch: ORIGINAL });
+  assert.equal(started.engine, 'codex');
+  assert.equal(started.pushes_to, PUSH);
+  const job = await finished(f.m, started.job_id);
+  assert.equal(job.state, 'completed', job.error);
+  assert.equal(job.kind, 'codex');
+  assert.equal(job.result_text, 'Codex did it.');
+  // Ran in the bridge's working copy on the work branch, not in a disposable worktree or the workspace checkout.
+  assert.equal(job.project_path, f.work);
+  assert.equal(job.worktree, null);
+  const argv = fs.readFileSync(`${dump}.args`, 'utf8').split('\n');
+  assert.ok(argv.includes('shell_environment_policy.ignore_default_excludes=true'));
+  assert.match(argv.find(a => a.startsWith('developer_instructions=')), /Never push: pushes from this job are switched off/);
+  const env = Object.fromEntries(fs.readFileSync(`${dump}.env`, 'utf8').split('\n').filter(Boolean).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+  assert.equal(env.GIT_CONFIG_COUNT, '1');
+  assert.match(env.GIT_CONFIG_KEY_0, /pushInsteadOf$/);
+  assert.equal(fs.readFileSync(`${dump}.push`, 'utf8').trim(), 'blocked', 'a push from the agent\'s shell went nowhere');
+  // Published by the bridge: line fast-forwarded, push branch updated, nothing else.
+  assert.equal(job.commits, 1); assert.equal(job.pushed, true); assert.equal(job.push_target, PUSH);
+  const head = sh(f.work, 'rev-parse', 'HEAD');
+  assert.equal(sh(f.live, 'rev-parse', 'HEAD'), head);
+  assert.equal(fs.readFileSync(path.join(f.live, 'codex.txt'), 'utf8'), 'from-codex\n');
+  assert.equal(f.originSha(PUSH), head);
+  assert.equal(f.originSha(ORIGINAL), originalBefore);
+  assert.equal(f.originSha(WORK), null);
+});
+
+test('a Codex job in the workspace-write sandbox under a profile is committed by the bridge and published to the line', async t => {
+  const f = fixture(t);
+  f.cfg.codex = { ...f.cfg.codex, execute_sandbox: 'workspace-write' };
+  f.m.spawnAgent = async (job, args) => {
+    assert.ok(args.includes('shell_environment_policy.ignore_default_excludes=true'));
+    assert.match(f.m.systemPrompt(job, { remote: true }), /Leave your changes here \(the bridge commits them for you\)/);
+    fs.writeFileSync(path.join(job.project_path, 'ws.txt'), 'left in the tree\n');
+    codexSays(f.m, job, 'Left it uncommitted.');
+    return { code: 0 };
+  };
+  const job = await finished(f.m, (await f.m.start({ project: 'app', prompt: 'ws change', mode: 'execute', engine: 'codex' })).job_id);
+  assert.equal(job.state, 'completed', job.error);
+  assert.equal(job.sandbox, 'workspace-write');
+  assert.equal(job.commits, 1); assert.equal(job.pushed, true);
+  assert.equal(f.originSha(PUSH), sh(f.live, 'rev-parse', 'HEAD'));
+  assert.equal(fs.readFileSync(path.join(f.live, 'ws.txt'), 'utf8'), 'left in the tree\n');
+});
+
+test('a stopped job under a profile parks its edits; continue_task resumes in the bridge working copy and puts them back', async t => {
+  const f = fixture(t);
+  f.m.spawnAgent = async job => {
+    commitIn(job.project_path, 'part1.txt', '1\n');
+    fs.writeFileSync(path.join(job.project_path, 'wip.txt'), 'unfinished\n');
+    f.m.handleEvent(job, JSON.stringify({ type: 'system', subtype: 'init', session_id: 'sess-1', model: 'claude-opus-5' }));
+    return { timedOut: true };
+  };
+  const first = await finished(f.m, (await f.m.start({ project: 'app', prompt: 'Long job', mode: 'execute' })).job_id);
+  assert.equal(first.state, 'failed');
+  assert.equal(first.error_code, 'job_timeout');
+  assert.match(first.parked_ref || '', /^refs\/bridge\/parked\//);
+  assert.ok(!fs.existsSync(path.join(f.work, 'wip.txt')), 'the working copy is clean for the next job');
+  assert.equal(f.originSha(PUSH), sh(f.work, 'rev-parse', 'HEAD'), 'its committed work was published to the line');
+  let seen;
+  f.m.spawnAgent = async (job, args) => {
+    seen = { cwd: job.project_path, resume: args[args.indexOf('--resume') + 1], wip: fs.existsSync(path.join(job.project_path, 'wip.txt')) };
+    sh(job.project_path, '-c', 'user.name=A', '-c', 'user.email=a@example.invalid', 'add', 'wip.txt');
+    sh(job.project_path, '-c', 'user.name=A', '-c', 'user.email=a@example.invalid', 'commit', '-qm', 'finish');
+    result(f.m, job, 'finished');
+    return { code: 0 };
+  };
+  const cont = await f.m.continueJob({ job_id: first.id });
+  const job = await finished(f.m, cont.job_id);
+  assert.equal(job.state, 'completed', job.error);
+  assert.deepEqual(seen, { cwd: f.work, resume: 'sess-1', wip: true });
+  assert.equal(fs.readFileSync(path.join(f.live, 'wip.txt'), 'utf8'), 'unfinished\n');
+  assert.equal(f.originSha(PUSH), sh(f.live, 'rev-parse', 'HEAD'));
+});

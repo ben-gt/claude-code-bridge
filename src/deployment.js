@@ -302,6 +302,7 @@ export async function publishToLine(m, job) {
     throw new GitError(`Push to origin ${d.push_branch} failed: ${r.stderr.trim().replace(/\s+/g, ' ').slice(0, 500)}. ${line.worktree ? `The commits are on the line (${line.label}) locally but not on origin` : kept}; not deployed.`, { code: 'publication_failed' });
   }
   job.pushed = true;
+  job.pushed_sha = at;
   job.push_target = d.push_branch;
   job.published = { sha: at, line: line.label, pushed_to: d.push_branch, line_was: line.sha, commits: ahead };
   m.appendTranscript(job, `pushed ${short(at)} to origin ${d.push_branch}`);
