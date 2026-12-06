@@ -86,3 +86,6 @@ Apply the following adaptation of Gerard J. Holzmann's [Power of Ten](https://sp
 10. **Use automated analysis.** Run the project's compiler or type checker and linter alongside relevant tests. Introduce no new warnings; report existing findings separately. Do not disable checks to obtain a passing result. For new tooling, prefer strict settings and CI enforcement.
 
 Apply these rules to new and modified code without initiating unrelated rewrites. Document necessary deviations, their rationale, and compensating limits or checks in the code or change description.
+
+## Build rule (Next.js portals), learned 2026-12-06
+A `'use client'` file must never import a module whose import graph reaches the database driver or other node-only code (`src/lib/mongodb`, `pg`, `fs`, `child_process`…). Type-check and lint pass; the production build fails ("Module not found: Can't resolve 'child_process'") and the deploy is lost. Keep shared constants/labels/types in a dependency-free module for the client, and DB access in a server module. Likewise a Next route file may export only handlers and route config.
