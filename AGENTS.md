@@ -2,6 +2,16 @@
 
 This file captures common guidance from the Beyond project instruction files. Apply it alongside each project's documentation and more specific directory instructions. Use the project's actual stack, scripts, and conventions rather than assuming a shared framework, database, or authentication provider.
 
+## First rule: less code, one of everything (owner's standing instruction, 2026-12-06)
+
+These codebases are already very large. They need optimisation and consolidation, not more code. Make every attempt to keep changes DRY and simple:
+
+- **Reuse before you write.** Before adding a component, hook, helper, route, model or settings screen, search the repository (and the shared library) for one that already does it, and use or extend that. The same thing must look and behave the same everywhere: one editor, one picker, one formatter, one rule. If a screen needs an existing interface in a new place (for example the working-pattern editor from Settings on a context page), embed the same component; never build a second, similar one.
+- **Extend, don't fork.** If the existing piece almost fits, add the smallest option to it and move both callers onto it. Do not copy it and adjust the copy.
+- **Aim for a smaller diff and a smaller codebase.** Prefer the solution that adds the least code. When you replace something, delete what it replaces in the same change (old component, route, helper, test, dead flag) once nothing uses it. Leave no parallel "old and new" paths unless the task says a migration window is needed.
+- **No speculative structure.** No new abstraction layers, wrappers, config switches or "future-proof" options that the task does not need today.
+- **Say what you reused and removed.** In the final message, list the existing components/libraries you reused, what you deleted or consolidated, and any duplication you found but left alone (with the reason), so it can be queued.
+
 ## Understand the Project
 
 - Read the project overview, relevant documentation, and existing code before making changes.
