@@ -221,3 +221,41 @@ test('real child timeout terminates the agent then publishes its completed commi
   assert.equal(f.remoteHead(), f.git('rev-parse', 'HEAD'));
   assert.equal(f.m.procs.size, 0);
 });
+
+for (const first of ['claude', 'codex']) {
+  test(`provider quota switches from ${first} once within the original job`, async t => {
+    const {m} = fixture(t);
+    m.cfg.failover.alternate_engine = true;
+    const {job_id} = await m.start({project: 'app', prompt: 'Review', engine: first});
+    const job = m.get(job_id);
+    job.state = 'running';
+    const engines = [];
+    m.spawnAgent = async (current, args, options) => {
+      engines.push(current.kind);
+      assert.ok(options.timeoutMs > 0);
+      if (engines.length === 1) {
+        current._resultError = "You've hit your weekly limit · out of usage credits";
+        return {code: 1};
+      }
+      assert.equal(current._resultError, null);
+      return {code: 0};
+    };
+    await m.runJob(job);
+    assert.deepEqual(engines, [first, first === 'claude' ? 'codex' : 'claude']);
+    assert.equal(job.state, 'completed');
+    assert.equal(job.provider_failover.from, first);
+    assert.equal(m.switchLimitedProvider(job, 'usage limit'), false);
+  });
+}
+
+test('provider switching preserves session, side-effect and job-budget boundaries', t => {
+  const {m} = fixture(t);
+  m.cfg.failover.alternate_engine = true;
+  for (const guard of [{agent:'specialist'}, {resume_session:'session'}, {_ranProviderTool:true},
+    {_budgetStop:true}, {cost_usd:1}, {_results:['delivered']}]) {
+    assert.equal(m.switchLimitedProvider(guard, 'usage limit'), false);
+  }
+  for (const error of ['invalid credentials', 'context length exceeded', 'cost ceiling', 'build failed']) {
+    assert.equal(m.switchLimitedProvider({}, error), false);
+  }
+});

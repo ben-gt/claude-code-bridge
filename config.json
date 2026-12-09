@@ -1,4 +1,5 @@
 {
+  "failover": { "alternate_engine": true },
   "workspace_root": "~/code",
   "default_engine": "codex",
   "data_dir": "~/.local/share/code-bridge",

@@ -427,7 +427,7 @@ export class JobManager {
     // answers a question nobody asked and bills the most expensive tier for
     // it. On 2026-08-30 a session cap binned five queued jobs in 21 seconds;
     // retrying them by prompt would have sent every one to the complex tier.
-    const quotaFailure = err => /session limit|usage limit|rate limit|quota|(more|out of) credits|429/i.test(String(err || ''));
+    const quotaFailure = JobManager.isQuotaError;
     const describe = j => (
       quotaFailure(j.error) ? { why: 'hit an account limit rather than failing the task', quota: true }
         // Likewise a Codex login that was never there: nothing was attempted,
@@ -733,7 +733,7 @@ export class JobManager {
   /** True when this failure was the ACCOUNT running out of room, not the task
    *  going wrong. Same classification the retry-escalation gate uses. */
   static isQuotaError(err) {
-    return /session limit|usage limit|rate limit|quota|(more|out of) credits|429/i.test(String(err || ''));
+    return /(?:session|usage|weekly|daily|rate)[ _-]limit|insufficient_quota|quota.{0,24}(?:exceeded|exhausted)|(?:exceeded|exhausted).{0,24}quota|(?:more|out of) (?:usage )?credits|\b429\b/i.test(String(err || ''));
   }
 
   /** Recover what a killed job actually established, from its own stream.
@@ -804,7 +804,7 @@ export class JobManager {
     // Preserve an observed failure even when a retry later succeeds.
     if (error) this.captureLearning(() => this.learnings.record(job, `Attempt reported ${state}: ${error}`));
     if (
-      state === 'failed' && fo.enabled && fo.api_key && !job.failover_used &&
+      state === 'failed' && fo.enabled && fo.api_key && !job.failover_used && !job.provider_failover &&
       // Claude jobs only: the key is an Anthropic key and means nothing to Codex.
       (job.kind || 'claude') === 'claude' && JobManager.isQuotaError(error)
     ) {
@@ -1001,21 +1001,17 @@ export class JobManager {
       this.appendTranscript(job, `created read-only worktree at ${ref}`);
     }
 
-    // Build the command for the job's engine.
-    const codex = job.kind === 'codex';
-    const engine = codex ? 'codex' : 'claude';
-    const lastMessageFile = path.join(this.jobDir(job.id), 'last_message.md');
-    const args = codex
-      ? codexArgs(job, this.cfg, { instructions: this.systemPrompt(job, { remote }), lastMessageFile, env: jobGitEnv(this.cfg) })
-      : this.claudeArgs(job, { remote });
-    job.activity = `launching ${engine}`;
-    this.save(job, { immediate: true });
-    this.appendTranscript(job, `exec: ${engine} ${args.filter(a => a !== job.prompt).map(a => a.length > 80 ? trunc(a, 80) : a).join(' ')}`);
-
-    // Codex reads its prompt from stdin (see codexArgs).
-    const exit = await this.spawnAgent(job, args, codex ? { input: job.prompt } : {});
-    if (job.state === 'cancelled' || job._cancelling) return; // cancel() handles cleanup
-    if (codex) this.finishCodexResult(job, lastMessageFile);
+    const deadline = Date.now() + job.limits.timeout_minutes * 60_000;
+    let exit = await this.launchProvider(job, remote, deadline - Date.now());
+    if (job.state === 'cancelled' || job._cancelling) return;
+    const failure = job._resultError || (exit.code !== 0 && exit.lastStderr);
+    if (!exit.timedOut && Date.now() < deadline && this.switchLimitedProvider(job, failure)) {
+      exit = await this.launchProvider(job, remote, Math.max(1, deadline - Date.now()));
+      if (job.state === 'cancelled' || job._cancelling) return;
+    }
+    const engine = job.kind || 'claude';
+    const codex = engine === 'codex';
+    if (codex) this.finishCodexResult(job, path.join(this.jobDir(job.id), 'last_message.md'));
 
     // A session can report several results (one per turn, including turns woken by its own background
     // work). The job's answer is the substantive one, not whichever happened to come last.
@@ -1059,6 +1055,47 @@ export class JobManager {
     await this.postProcess(job, { remote, abnormal: false });
     await this.deployPhase(job);
     this.finish(job, 'completed');
+  }
+
+  launchProvider(job, remote, timeoutMs) {
+    const engine = job.kind || 'claude';
+    const codex = engine === 'codex';
+    const lastMessageFile = path.join(this.jobDir(job.id), 'last_message.md');
+    const args = codex
+      ? codexArgs(job, this.cfg, { instructions: this.systemPrompt(job, { remote }), lastMessageFile, env: jobGitEnv(this.cfg) })
+      : this.claudeArgs(job, { remote });
+    job.activity = `launching ${engine}`;
+    this.save(job, { immediate: true });
+    this.appendTranscript(job, `exec: ${engine} ${args.filter(a => a !== job.prompt).map(a => a.length > 80 ? trunc(a, 80) : a).join(' ')}`);
+
+    // Codex reads its prompt from stdin (see codexArgs).
+    return this.spawnAgent(job, args, { input: codex ? job.prompt : null, timeoutMs });
+  }
+
+  switchLimitedProvider(job, failure) {
+    if (!this.cfg.failover?.alternate_engine || !JobManager.isQuotaError(failure)) return false;
+    // Provider sessions cannot be resumed across CLIs. Replaying a tool call
+    // could also repeat an external side effect even with a clean checkout.
+    if (job.agent || job.resume_session || job._ranProviderTool || job.failover_used || job._budgetStop ||
+        job.cost_usd > 0 || job._results?.length || job.provider_failover) return false;
+    const previous = job.kind || 'claude';
+    const next = previous === 'claude' ? 'codex' : 'claude';
+    const tiers = next === 'codex' ? this.cfg.codex?.tiers : this.cfg.models?.tiers;
+    const tier = tiers?.[job.tier] ? job.tier : this.cfg.models?.default_tier || 'default';
+    if (!tiers?.[tier]?.model) return false;
+    const choice = selectModel(this.cfg, { engine: next, explicitModel: tier,
+      projectOverrides: projectOverrides(this.cfg, job.project) });
+    const reason = scrub(String(failure));
+    job.provider_failover = { from: previous, model: job.model_selected, to: next, reason };
+    job.engine_reason = `automatic failover from ${previous} after provider limit`;
+    job.notes.push(`${job.engine_reason}: ${reason}`);
+    this.appendTranscript(job, job.notes.at(-1));
+    Object.assign(job, { kind: next, model_selected: choice.model, model_reason: choice.reason,
+      tier: choice.tier, effort_selected: choice.effort, effort_reason: choice.effort_reason,
+      sandbox: next === 'codex' ? codexSandbox(this.cfg, job.mode) : null,
+      model: null, session_id: null, usage: null, session_usage: null, result_text: null,
+      _lastText: null, _lastBlock: null, _lastError: null, _resultSeen: false, _resultError: null });
+    return true;
   }
 
   /**
@@ -1335,7 +1372,7 @@ export class JobManager {
       // Only the failover attempt carries a key. Ordinary jobs run on the
       // subscription (flat rate); passing the key always would bill every job
       // per token, which is the opposite of what this is for.
-      if (job.failover_used && this.cfg.failover?.api_key) {
+      if (!codex && job.failover_used && this.cfg.failover?.api_key) {
         env.ANTHROPIC_API_KEY = this.cfg.failover.api_key;
       }
       if (codex) Object.assign(env, codexEnv(this.cfg, {}));
@@ -1400,6 +1437,7 @@ export class JobManager {
     let ev;
     try { ev = JSON.parse(line); } catch { this.appendTranscript(job, `raw: ${trunc(line, 300)}`); return; }
     this.captureLearning(() => this.learnings.event(job, ev));
+    if (ev.type?.startsWith('item.') && ev.item && !['reasoning', 'agent_message'].includes(ev.item.type)) job._ranProviderTool = true;
     applyCodexEvent(job, ev, { transcript: l => this.appendTranscript(job, l), pricing: this.cfg.codex?.pricing });
     if (codexMessageText(ev)) job.result_text = scrub(job.result_text);
     this.save(job);
@@ -1437,6 +1475,7 @@ export class JobManager {
           job.activity = `writing: ${trunc(block.text.replace(/\s+/g, ' ').trim(), 90)}`;
           this.appendTranscript(job, `TEXT ${block.text.trim()}`);
         } else if (block.type === 'tool_use') {
+          job._ranProviderTool = true;
           const d = describeToolUse(block);
           job.activity = `tool ${d}`;
           this.appendTranscript(job, `TOOL ${d}`);

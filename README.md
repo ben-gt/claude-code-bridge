@@ -426,3 +426,7 @@ its own fixes, for example) sets a `deployment` block in `config.local.json` ins
 
 Removing the block (and setting `execution_branch` again) restores the original behaviour. Tests:
 `test/deployment-line.test.js`.
+
+### Provider quota failover
+
+Set `failover.alternate_engine` to allow a task rejected at startup for a provider usage limit to continue on the other configured engine. The demo enables this for Claude and Codex. The job keeps its ID, checkout, ticket context and deadline. Its notes record the provider switch. A second provider failure ends the attempt. Named Claude agents, session continuations and jobs that have used tools or incurred cost keep their original provider. Codex cost estimates still depend on configured pricing.
