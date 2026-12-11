@@ -1,4 +1,6 @@
 {
+  "interim_pr_only": true,
+  "deployment_base": "testing/passkeys",
   "failover": { "alternate_engine": true },
   "workspace_root": "~/code",
   "default_engine": "codex",

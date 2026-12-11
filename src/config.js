@@ -231,6 +231,9 @@ export function loadConfig(overridePath = process.env.BRIDGE_CONFIG) {
   const main = overridePath ? readJsonIfExists(overridePath) : readJsonIfExists(path.join(REPO_ROOT, 'config.json'));
   const local = readJsonIfExists(path.join(REPO_ROOT, 'config.local.json'));
   const cfg = deepMerge(deepMerge(DEFAULTS, main), local);
+  if (cfg.interim_pr_only === false) throw new Error('Interim Git policy conflict; stop and escalate.');
+  cfg.interim_pr_only = true;
+  cfg.deployment_base ??= 'testing/passkeys';
   cfg.workspace_root = path.resolve(expandHome(cfg.workspace_root));
   cfg.data_dir = path.resolve(expandHome(cfg.data_dir));
   cfg.server.token_file = path.resolve(expandHome(cfg.server.token_file));

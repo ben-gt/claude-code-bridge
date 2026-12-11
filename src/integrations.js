@@ -1,4 +1,5 @@
 // Integration is a deterministic controller operation, never an unrestricted agent job.
+import { reviewBase } from './review-policy.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -68,6 +69,9 @@ export class IntegrationManager {
   runningCount() { return this.active.size; }
 
   launch(record, state, operation) {
+    if (this.cfg.interim_pr_only && (record.base !== reviewBase(this.cfg) || record.candidate !== `testing/integration/${record.id}`)) {
+      throw new Error('Integration destination conflicts with the interim policy; stop and escalate.');
+    }
     const lock = `${record.project}:${record.base}`;
     if (this.locks.has(lock)) throw new Error('another integration is active for this testing branch');
     const concurrency = this.cfg.integrations?.max_concurrent === 1 ? 1 : 2;
