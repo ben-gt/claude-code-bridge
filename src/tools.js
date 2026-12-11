@@ -34,7 +34,9 @@ export function registerTools(server, { cfg, projects, jobs, goals, integrations
   const origRegister = server.registerTool.bind(server);
   server.registerTool = (name, config, handler) => origRegister(name, config, async (args, extra) => {
     if (cfg.execution_branch && ['execute_integration', 'publish_integration'].includes(name)) return fail(new Error(`This demo publishes only to ${cfg.execution_branch}; integration branches are disabled.`));
-    if (cfg.execution_branch && ['compose_redeploy','compose_restart','compose_stop','compose_up'].includes(name)) return fail(new Error('Demo deployment requires the shared build lock and current release configuration; use the demo deployment workflow.'));
+    if ((cfg.interim_pr_only || cfg.execution_branch) && ['compose_redeploy','compose_restart','compose_stop','compose_up'].includes(name)) return fail(new Error('Demo deployment requires the shared build lock and current release configuration; use the demo deployment workflow.'));
+    if (cfg.interim_pr_only && ['apply_experiment', 'start_experiment'].includes(name)) return fail(new Error('Use a dedicated PR job under the interim policy.'));
+    if (cfg.interim_pr_only && deploymentOf(cfg) && name === 'clone_project') return fail(new Error('Cloning is disabled on this deployment.'));
     if (deploymentOf(cfg) && ['start_experiment', 'apply_experiment', 'clone_project'].includes(name)) return fail(new Error(`${name} is not available on this deployment (${deploymentOf(cfg).name || 'profile'}): jobs here work on each project's line and publish to ${deploymentOf(cfg).push_branch} only. Use start_task.`));
     const t0 = Date.now();
     const r = await operations.run(name, args, () => handler(args, extra));
@@ -99,7 +101,9 @@ export function registerTools(server, { cfg, projects, jobs, goals, integrations
 
   server.registerTool('start_task', {
     title: 'Start a Code Bridge task',
-    description: cfg.execution_branch
+    description: cfg.interim_pr_only
+      ? 'Plan or execute a task. Execute jobs branch from the environment deployment branch and publish a draft PR. Working branches never deploy. Poll get_task_status with the returned job ID.'
+      : cfg.execution_branch
       ? `Dispatch a natural-language task to the OpenAI Codex CLI or Claude Code in a project. ${engineGuidance(cfg)} Returns a job_id immediately; poll get_task_status / get_task_log. mode "plan" (default) only investigates and returns a plan — no files change. mode "execute" works directly on ${cfg.execution_branch} in an isolated checkout, commits, and pushes that branch; no PR is opened. One job runs per project at a time: a job asked for while the project is busy is QUEUED (queue_position, waiting_for) and starts by itself when the checkout is free — do not re-submit it. Refused only if the working tree holds uncommitted changes that belong to nobody's job. Where a project has a deploy command configured, an execute job that pushed commits then builds and deploys them to the demo before it reports (its result ends with a "Deployment" section saying whether the change is live); pass deploy=false to skip that. Bounded by a hard timeout (${cfg.limits.job_timeout_minutes} min) and cost ceiling ($${cfg.limits.max_cost_usd}). Codex reports tokens rather than dollars, so for a Codex job only the timeout is a hard bound — the reply says so in cost_note.`
       : `Dispatch a natural-language task to the OpenAI Codex CLI or Claude Code in a project. ${engineGuidance(cfg)} Returns a job_id immediately; poll get_task_status / get_task_log. mode "plan" (default) only investigates and returns a plan — no files change. mode "execute" requires an explicit base_branch argument and creates a fresh branch off that base (never commits to it), runs the selected engine, commits leftovers, pushes and opens a DRAFT PR when a remote exists (or reports the local branch when it doesn't). Nothing is ever merged. Every job runs in a disposable git worktree: the project checkout is never touched, a dirty checkout does not block anything (its uncommitted changes are simply invisible to the job), and multiple jobs may run on one project. Bounded by a hard timeout (${cfg.limits.job_timeout_minutes} min) and cost ceiling ($${cfg.limits.max_cost_usd}). Codex reports tokens rather than dollars, so for a Codex job only the timeout is a hard bound — the reply says so in cost_note. Where a project has a deploy command configured, an execute job that pushed commits then deploys them before it reports; pass deploy=false to skip that.`,
     inputSchema: {
@@ -108,7 +112,7 @@ export function registerTools(server, { cfg, projects, jobs, goals, integrations
       mode: z.enum(['plan', 'execute']).optional().describe('plan (default, read-only) or execute'),
       agent: z.string().optional().describe('Name of a project agent from .claude/agents. Selects Claude unless an explicit engine or engine-specific model takes precedence; incompatible Codex requests are refused.'),
       engine: z.enum(['claude', 'codex']).optional().describe(engineGuidance(cfg)),
-      base_branch: z.string().optional().describe(taskBaseDescription),
+      base_branch: z.string().optional().describe(cfg.interim_pr_only ? 'Must match the environment deployment branch.' : taskBaseDescription),
       max_cost_usd: z.number().positive().optional().describe('Override the cost ceiling for this job (default is per model tier)'),
       timeout_minutes: z.number().positive().max(180).optional().describe('Override the hard timeout for this job'),
       model: z.string().optional().describe(`Override model selection: a tier name (${Object.keys(cfg.models?.tiers || {}).join(', ')}), a configured model id/alias, or any model string. Omit to let the bridge choose (default tier unless an escalation trigger fires). Always honoured, up or down. With engine "codex" the same tier names map to Codex models (${Object.values(cfg.codex?.tiers || {}).map(t => t.model).join(', ')}); a Codex model id or alias such as "codex" selects the Codex engine by itself.`),
@@ -116,7 +120,7 @@ export function registerTools(server, { cfg, projects, jobs, goals, integrations
       effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional().describe('Reasoning effort for this job. Defaults come from the chosen tier. Effort drives adaptive reasoning and is usually the biggest lever on how long a job takes — lower it for scoped, well-specified tasks; raise it for genuinely hard ones.'),
       retry_of: z.string().optional().describe('job_id of a previous failed attempt; retries escalate automatically'),
       ticket_context: z.object({ticket_id:z.string(),text:z.string().max(200000),attachments:z.array(z.object({filename:z.string(),data_base64:z.string()})).max(20)}).optional().describe('Authorised ticket text and attachment bytes supplied by the Robut gateway; kept outside the repository.'),
-      deploy: z.boolean().optional().describe('execute mode only: deploy the pushed commits to the demo when the job finishes (default: the project\'s configured setting). false = push only.'),
+      deploy: z.boolean().optional().describe(cfg.interim_pr_only ? 'A working branch cannot deploy. Omit or pass false.' : 'execute mode only: deploy the pushed commits to the demo when the job finishes (default: the project\'s configured setting). false = push only.'),
       chat_id: z.string().optional().describe('Injected automatically by the chat client so the live feed can link back here. Do not invent one.'),
     },
   }, wrap(async args => {
@@ -126,7 +130,7 @@ export function registerTools(server, { cfg, projects, jobs, goals, integrations
     const clash = r.concurrent_on_project
       ? ` ⚠ ${r.project} already has ${r.concurrent_on_project.count} other job(s) in flight — they cannot see each other's findings, and both are billed. Mention this to the user.`
       : '';
-    const dep = deploymentOf(cfg);
+    const dep = cfg.interim_pr_only ? null : deploymentOf(cfg);
     return ok(r, `job ${r.job_id} ${r.state} (${r.mode} mode on ${r.project}, base ${dep ? 'the project\'s line' : r.base_branch || 'HEAD snapshot'}, ${r.engine === 'codex' ? 'codex ' : ''}model ${r.model} — ${r.model_reason}${r.effort ? `; effort ${r.effort} — ${r.effort_reason}` : ''}).${r.cost_note ? ` ${r.cost_note}` : ''}${clash}${r.deploys_when_done ? ` Deploys to ${dep?.site || 'the demo'} when done.` : ''}${dep && r.note ? ` ${r.note}` : ''}${r.waiting_for ? ` Queued behind ${r.waiting_for}; it starts by itself.` : ''} Poll get_task_status with this job_id.`);
   }, 'start_task'));
 

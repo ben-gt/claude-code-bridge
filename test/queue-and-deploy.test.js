@@ -7,11 +7,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { JobManager } from '../src/jobs.js';
+import { setPushGuard } from '../src/git.js';
+import { guardReviewPush, reviewBase } from '../src/review-policy.js';
 import { DEFAULTS } from '../src/config.js';
 
 const BRANCH = 'testing/passkeys';
 
-function fixture(t, { projects = ['app'], remote = true } = {}) {
+function fixture(t, { projects = ['app'], remote = true, review = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-queue-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const repos = {};
@@ -31,6 +33,11 @@ function fixture(t, { projects = ['app'], remote = true } = {}) {
     repos[name] = { repo, git, commit: (file, content) => { fs.writeFileSync(path.join(repo, file), content); git('add', file); git('commit', '-qm', file); return git('rev-parse', 'HEAD'); } };
   }
   const cfg = { ...structuredClone(DEFAULTS), workspace_root: root, data_dir: path.join(root, '.jobs'), execution_branch: BRANCH, default_engine: 'claude' };
+  if (review) {
+    cfg.interim_pr_only = true;
+    cfg.projects.app = { deploy: { auto: true, command: ['false'] } };
+    t.after(() => setPushGuard(null));
+  }
   const m = new JobManager(cfg, {}, { log: { info() {}, error() {}, warn() {} } });
   t.after(() => { for (const timer of m.writeTimers.values()) clearTimeout(timer); });
   return { m, cfg, root, ...repos.app, repos };
@@ -202,4 +209,39 @@ test('a stopped job does not deploy, and its continuation deploys once the work 
   await f.m.runJob(next);
   assert.equal(next.state, 'completed');
   assert.equal(next.deploy.state, 'deployed');
+});
+
+test('interim jobs publish only the job branch and request a draft without deploying', async t => {
+  const f = fixture(t, { review: true });
+  f.m.pump = () => {};
+  const task = { project: 'app', prompt: 'Add a file', mode: 'execute' };
+  await assert.rejects(f.m.start({ ...task, deploy: true }), /escalate/);
+  await assert.rejects(f.m.start({ ...task, base_branch: 'main' }), /escalate/);
+  const base = f.git('rev-parse', BRANCH);
+  const { job_id } = await f.m.start(task);
+  const job = f.m.get(job_id);
+  job.state = 'running';
+  f.m.spawnAgent = async j => {
+    fs.writeFileSync(path.join(j.worktree || j.project_path, 'change.txt'), 'review');
+    result(f.m, j, 'done');
+    return { code: 0 };
+  };
+  f.m.openDraftPr = async j => {
+    assert.equal(j.base_branch, BRANCH);
+    j.pr_url = 'https://example.invalid/pull/1';
+  };
+  await f.m.runJob(job);
+  assert.equal(job.state, 'completed', job.error);
+  assert.equal(job.pushed, true);
+  assert.equal(job.deploy_wanted, false);
+  assert.ok(job.pr_url);
+  assert.equal(f.git('rev-parse', 'origin/' + BRANCH), base);
+  assert.equal(f.git('rev-parse', 'origin/bridge/' + job_id + '^'), base);
+});
+
+test('interim push and environment guards reject conflicting destinations', () => {
+  for (const branch of ['main', 'master', 'testing/passkeys', 'feature/yurra-copy-20261116']) {
+    assert.throws(() => guardReviewPush(['push', '--quiet', '-u', 'origin', 'bridge/j_1:' + branch]));
+  }
+  assert.throws(() => reviewBase({ interim_pr_only: true, deployment_base: 'testing/passkeys', deployment: { push_branch: 'feature/yurra-copy-20261116' } }), /escalate/);
 });
