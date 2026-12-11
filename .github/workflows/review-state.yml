@@ -1,0 +1,36 @@
+name: Enforce draft review policy
+on:
+  pull_request_target:
+    branches: [testing/passkeys, feature/yurra-copy-20261116]
+    types: [opened, reopened, ready_for_review, synchronize]
+permissions:
+  contents: read
+  checks: read
+  statuses: read
+  pull-requests: write
+jobs:
+  review-state:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    steps:
+      # Use only GitHub metadata and the workflow on the trusted base branch.
+      - name: Return an unverified pull request to draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          pr=$(gh api "repos/$REPO/pulls/$PR")
+          sha=$(jq -r '.head.sha' <<<"$pr")
+          checks_pass() {
+            gh api --paginate --slurp "repos/$REPO/commits/$sha/check-runs?filter=latest&per_page=100" |
+              jq -e '[.[].check_runs[] | select(.name != "review-state" or .app.id != 15368)] |
+                any(.name == "tests" and .app.id == 15368) and all(.conclusion == "success")' &&
+            gh api "repos/$REPO/commits/$sha/status" |
+              jq -e '.total_count == 0 or .state == "success"'
+          }
+          if ! checks_pass; then
+            gh api graphql -f query='mutation($id:ID!){convertPullRequestToDraft(input:{pullRequestId:$id}){pullRequest{isDraft}}}' -f id="$(jq -r .node_id <<<"$pr")"
+          fi

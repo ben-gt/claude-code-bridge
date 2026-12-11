@@ -276,8 +276,10 @@ export class JobManager {
   waitingFor(id) {
     const job = this.jobs.get(id);
     if (!job || job.state !== 'queued') return undefined;
-    const earlier = [...this.jobs.values()].filter(j => j.id !== id && j.state === 'queued' && j.project === job.project && j.created_at < job.created_at).sort((a, b) => a.created_at.localeCompare(b.created_at));
-    if (earlier.length) return earlier[earlier.length - 1].id;
+    const queued = [...this.jobs.values()].filter(j => j.state === 'queued' && j.project === job.project)
+      .sort((a, b) => a.created_at.localeCompare(b.created_at));
+    const index = queued.findIndex(j => j.id === id);
+    if (index > 0) return queued[index - 1].id;
     return this.runningForProject(job.project)?.id;
   }
 
