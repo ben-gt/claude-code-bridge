@@ -1,10 +1,8 @@
 # Claude Code Bridge
 
-## Demo deployment (`testing/passkeys`)
+## Interim Git policy
 
-The demo uses `execution_branch: "testing/passkeys"` and isolated checkouts under `/srv/code-bridge-workspace`. Execute jobs fetch and rebase that branch onto origin, preserving merge structure. Before rebasing divergent history, the bridge pins the original HEAD at `rescue/bridge-<job_id>`. A conflict aborts the rebase back to the original checkout and fails before launching the agent with `error_code: checkout_rebase_conflict`, the project, branch, rescue ref and conflicting files. Fetch failures use `checkout_fetch_failed`; other reconciliation failures use `checkout_sync_failed`. Existing merge/rebase/cherry-pick operations are left untouched and reported as `checkout_operation_in_progress`.
-
-After a timeout or agent failure, the bridge attempts a bounded, non-force push of existing commits. Unfinished staged, unstaged and untracked edits remain local and uncommitted. A rejected push preserves the commits and records `publication_error`; a timeout retains `error_code: job_timeout`. A later clean execution reconciles and publishes stranded commits even if that job makes no new commits. This is best-effort publication after the agent exits: a server crash, explicit cancellation, unavailable remote or unresolved dirty tree still needs inspection. Successful jobs retain the existing leftover-commit behavior. No PR is opened. Existing shared app checkouts are untouched. One job runs at a time. Compose mutation tools are disabled for this mode; demo deployments use the shared build lock and current release configuration. New clones install `pre_push_hook` when configured.
+Execute jobs fetch the configured environment deployment branch, publish a dedicated working branch and open a draft PR to the deployment branch. Publishing a working branch does not deploy. Keep the PR in draft until tests and PR checks pass on its current head. An authorised human maintainer merges with a merge commit. Escalate conflicting instructions. See [AGENTS.md](AGENTS.md).
 
 `list_projects` reports `tracking_ref`, `ahead`, `behind` and `diverged` in compact and verbose output. Counts compare HEAD with the **last fetched** origin branch; discovery does not contact remotes. Missing refs or detached/unborn branches report null counts, rather than implying a healthy checkout. `get_task_status` and `list_jobs` expose named job `error_code` values.
 
@@ -263,7 +261,7 @@ scripts/            install.sh, token.sh, rotate-token.sh, register-openwebui.sh
 test/               node:test unit tests
 ```
 
-## Deployment profile (a server with its own line of work)
+## Historical deployment profile (superseded by the interim Git policy)
 
 By default the bridge works on one shared branch (`execution_branch`) in the workspace checkout and pushes
 it to origin under the same name. A server that must not publish to that branch (a copy of the demo with

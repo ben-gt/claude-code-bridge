@@ -23,7 +23,9 @@ export function registerTools(server, { cfg, projects, jobs, log }) {
   // Log every tool call (name, outcome, duration) — never the arguments, which may carry prompts/paths.
   const origRegister = server.registerTool.bind(server);
   server.registerTool = (name, config, handler) => origRegister(name, config, async (args, extra) => {
-    if (cfg.execution_branch && ['compose_redeploy','compose_restart','compose_stop','compose_up'].includes(name)) return fail(new Error('Demo deployment requires the shared build lock and current release configuration; use the demo deployment workflow.'));
+    if ((cfg.interim_pr_only || cfg.execution_branch) && ['compose_redeploy','compose_restart','compose_stop','compose_up'].includes(name)) return fail(new Error('Demo deployment requires the shared build lock and current release configuration; use the demo deployment workflow.'));
+    if (cfg.interim_pr_only && ['apply_experiment', 'start_experiment'].includes(name)) return fail(new Error('Use a dedicated PR job under the interim policy.'));
+    if (cfg.interim_pr_only && deploymentOf(cfg) && name === 'clone_project') return fail(new Error('Cloning is disabled on this deployment.'));
     if (deploymentOf(cfg) && ['start_experiment', 'apply_experiment', 'clone_project'].includes(name)) return fail(new Error(`${name} is not available on this deployment (${deploymentOf(cfg).name || 'profile'}): jobs here work on each project's line and publish to ${deploymentOf(cfg).push_branch} only. Use start_task.`));
     const t0 = Date.now();
     const r = await handler(args, extra);
@@ -87,24 +89,26 @@ export function registerTools(server, { cfg, projects, jobs, log }) {
 
   server.registerTool('start_task', {
     title: 'Start a Claude Code task',
-    description: `Dispatch a natural-language task to Claude Code (headless) in a project. Returns a job_id immediately; poll get_task_status / get_task_log. mode "plan" (default) only investigates and returns a plan — no files change. mode "execute" creates a fresh branch off the default branch (never commits to it), lets Claude work, commits leftovers, pushes and opens a DRAFT PR when a remote exists (or reports the local branch when it doesn't). Nothing is ever merged. One job runs per project at a time: a job asked for while the project is busy is QUEUED (queue_position, waiting_for) and starts by itself when the checkout is free — do not re-submit it. Refused only if the working tree holds uncommitted changes that belong to nobody's job. Where a project has a deploy command configured, an execute job that pushed commits then builds and deploys them to the demo before it reports (its result ends with a "Deployment" section saying whether the change is live); pass deploy=false to skip that. Bounded by a hard timeout (${cfg.limits.job_timeout_minutes} min) and cost ceiling ($${cfg.limits.max_cost_usd}).`,
+    description: cfg.interim_pr_only
+      ? 'Plan or execute a task. Execute jobs branch from the environment deployment branch and publish a draft PR. Working branches never deploy. Poll get_task_status with the returned job ID.'
+      : `Dispatch a natural-language task to Claude Code (headless) in a project. Returns a job_id immediately; poll get_task_status / get_task_log. mode "plan" (default) only investigates and returns a plan — no files change. mode "execute" creates a fresh branch off the default branch (never commits to it), lets Claude work, commits leftovers, pushes and opens a DRAFT PR when a remote exists (or reports the local branch when it doesn't). Nothing is ever merged. One job runs per project at a time: a job asked for while the project is busy is QUEUED (queue_position, waiting_for) and starts by itself when the checkout is free — do not re-submit it. Refused only if the working tree holds uncommitted changes that belong to nobody's job. Where a project has a deploy command configured, an execute job that pushed commits then builds and deploys them to the demo before it reports (its result ends with a "Deployment" section saying whether the change is live); pass deploy=false to skip that. Bounded by a hard timeout (${cfg.limits.job_timeout_minutes} min) and cost ceiling ($${cfg.limits.max_cost_usd}).`,
     inputSchema: {
       project: z.string().describe('Project name as shown by list_projects'),
       prompt: z.string().describe('What to do, in natural language'),
       mode: z.enum(['plan', 'execute']).optional().describe('plan (default, read-only) or execute'),
       agent: z.string().optional().describe('Name of a project agent from .claude/agents to run as'),
-      base_branch: z.string().optional().describe('Branch to start from (defaults to the project default branch)'),
+      base_branch: z.string().optional().describe(cfg.interim_pr_only ? 'Must match the environment deployment branch.' : 'Branch to start from (defaults to the project default branch)'),
       max_cost_usd: z.number().positive().optional().describe('Override the cost ceiling for this job (default is per model tier)'),
       timeout_minutes: z.number().positive().max(180).optional().describe('Override the hard timeout for this job'),
       model: z.string().optional().describe(`Override model selection: a tier name (${Object.keys(cfg.models?.tiers || {}).join(', ')}), a configured model id/alias, or any model string. Omit to let the bridge choose (default tier unless an escalation trigger fires). Always honoured, up or down.`),
       complexity: z.enum(['low', 'normal', 'high']).optional().describe('"high" escalates to the complex tier'),
       ticket_context: z.object({ticket_id:z.string(),text:z.string().max(200000),attachments:z.array(z.object({filename:z.string(),data_base64:z.string()})).max(20)}).optional().describe('Authorised ticket text and attachment bytes supplied by the Robut gateway; kept outside the repository.'),
       retry_of: z.string().optional().describe('job_id of a previous failed attempt; retries escalate automatically'),
-      deploy: z.boolean().optional().describe('execute mode only: deploy the pushed commits to the demo when the job finishes (default: the project\'s configured setting). false = push only.'),
+      deploy: z.boolean().optional().describe(cfg.interim_pr_only ? 'A working branch cannot deploy. Omit or pass false.' : 'execute mode only: deploy the pushed commits to the demo when the job finishes (default: the project\'s configured setting). false = push only.'),
     },
   }, wrap(async args => {
     const r = await jobs.start(args);
-    return ok(r, `job ${r.job_id} ${r.state} (${r.mode} mode on ${r.project}, model ${r.model} — ${r.model_reason}${r.deploys_when_done ? `; deploys to ${deploymentOf(cfg)?.site || 'the demo'} when done` : ''}).${deploymentOf(cfg) ? ` ${r.note}` : ''}${r.waiting_for ? ` Queued behind ${r.waiting_for}; it starts by itself.` : ''} Poll get_task_status with this job_id.`);
+    return ok(r, `job ${r.job_id} ${r.state} (${r.mode} mode on ${r.project}, model ${r.model} — ${r.model_reason}${r.deploys_when_done ? `; deploys to ${deploymentOf(cfg)?.site || 'the demo'} when done` : ''}).${r.note ? ` ${r.note}` : ''}${r.waiting_for ? ` Queued behind ${r.waiting_for}; it starts by itself.` : ''} Poll get_task_status with this job_id.`);
   }, 'start_task'));
 
   server.registerTool('continue_task', {
