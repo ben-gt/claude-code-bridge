@@ -1,4 +1,6 @@
 {
+  "interim_pr_only": true,
+  "deployment_base": "feature/yurra-copy-20261116",
   "workspace_root": "~/code",
   "data_dir": "~/.local/share/claude-code-bridge",
   "server": {

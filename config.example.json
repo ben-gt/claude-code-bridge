@@ -121,7 +121,7 @@
       "tier": "complex"
     }
   },
-  "_deployment_comment": "Optional. With a deployment block, jobs work in the bridge's own worktree of each project (<workspace_root>/<worktree_dir>/<project>, on work_branch), start from the project's line (projects.<name>.line.worktree = the worktree other sessions work in; without one: origin/<push_branch>, else base_ref), are merged into the line fast-forward and pushed to push_branch only. execution_branch is then ignored. See README 'Deployment profile'.",
+  "_deployment_comment": "The interim Git policy uses deployment.push_branch only to identify the existing environment base. Jobs publish a dedicated working branch and open a draft PR. Legacy line settings below describe the previous mode.",
   "deployment_example": {
     "name": "my copy",
     "site": "copy.example",

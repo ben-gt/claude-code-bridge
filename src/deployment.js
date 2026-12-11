@@ -40,6 +40,7 @@ export function forbiddenPushBranches(cfg) {
 /** What a caller (and the agent) is told about where work goes on this deployment. */
 export function deploymentSummary(cfg) {
   const d = deploymentOf(cfg);
+  if (cfg.interim_pr_only) return { name: d?.name || 'demo', base: cfg.deployment_base || d?.push_branch || cfg.execution_branch, working_branch: 'bridge/<job-id>', note: 'Publish a dedicated working branch and open a draft PR. No merge or deployment.' };
   if (!d) return undefined;
   return {
     name: d.name || 'deployment', site: d.site || undefined, pushes_to: d.push_branch, never_pushes_to: forbiddenPushBranches(cfg),
@@ -103,8 +104,8 @@ export function assertDeployAllowed(cfg, command) {
  */
 export function jobGitEnv(cfg) {
   const d = deploymentOf(cfg);
-  if (!d) return {};
-  const prefixes = d.job_push_block || (cfg.clone?.hosts || []).flatMap(h => [`https://${h.host}/`, `git@${h.host}:`, `ssh://git@${h.host}/`]);
+  if (!d && !cfg.interim_pr_only) return {};
+  const prefixes = d?.job_push_block || (cfg.clone?.hosts || []).flatMap(h => [`https://${h.host}/`, `git@${h.host}:`, `ssh://git@${h.host}/`]);
   const env = { GIT_CONFIG_COUNT: String(prefixes.length) };
   prefixes.forEach((p, i) => {
     env[`GIT_CONFIG_KEY_${i}`] = `url.bridge-job-push-disabled://${p.replace(/^[a-z]+:\/\//, '')}.pushInsteadOf`;
