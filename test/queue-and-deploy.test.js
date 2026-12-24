@@ -8,7 +8,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { JobManager } from '../src/jobs.js';
 import { setPushGuard } from '../src/git.js';
-import { guardReviewPush, reviewBase } from '../src/review-policy.js';
+import { guardReviewPush, reviewBase, pairBase } from '../src/review-policy.js';
 import { DEFAULTS } from '../src/config.js';
 
 const BRANCH = 'testing/passkeys';
@@ -237,6 +237,75 @@ test('interim jobs publish only the job branch and request a draft without deplo
   assert.ok(job.pr_url);
   assert.equal(f.git('rev-parse', 'origin/' + BRANCH), base);
   assert.equal(f.git('rev-parse', 'origin/bridge/' + job_id + '^'), base);
+  // This origin has no other environment branch, so there is nothing to pair with and no error either.
+  assert.ok(job.notes.includes(`no paired PR: origin has no ${OTHER}`));
+  assert.equal(job.paired_pr_error, undefined);
+  assert.equal(f.git('ls-remote', 'origin', 'bridge/*-pair'), '');
+});
+
+const OTHER = 'feature/yurra-copy-20261116';
+/** Run one interim job that adds change.txt, against an origin whose other environment branch holds `file`. */
+async function pairedJob(t, file, setup = () => {}) {
+  const f = fixture(t, { review: true });
+  f.m.pump = () => {};
+  f.git('checkout', '-q', '-b', 'seed'); f.commit(file, 'theirs'); f.git('push', '-q', 'origin', `seed:${OTHER}`);
+  f.git('checkout', '-q', BRANCH); f.git('branch', '-qD', 'seed');
+  setup(f);
+  const { job_id } = await f.m.start({ project: 'app', prompt: 'Add a file', mode: 'execute' });
+  const job = f.m.get(job_id);
+  job.state = 'running';
+  f.m.spawnAgent = async j => { fs.writeFileSync(path.join(j.worktree || j.project_path, 'change.txt'), 'review'); result(f.m, j, 'done'); return { code: 0 }; };
+  const prs = [];
+  f.m.openDraftPr = async (j, pair) => { prs.push(pair); j[pair ? 'paired_pr_url' : 'pr_url'] = `https://example.invalid/pull/${prs.length}`; };
+  const tips = [BRANCH, OTHER].map(b => f.git('ls-remote', 'origin', b));
+  await f.m.runJob(job);
+  assert.equal(job.state, 'completed', job.error);
+  assert.equal(job.pr_url, 'https://example.invalid/pull/1');
+  assert.deepEqual([BRANCH, OTHER].map(b => f.git('ls-remote', 'origin', b)), tips, 'neither environment branch moves');
+  assert.equal(f.git('branch', '--list', 'bridge/*-pair'), '', 'no local pair branch is left');
+  assert.equal(f.git('worktree', 'list').split('\n').length, 1 + (job.worktree ? 1 : 0), 'the temporary worktree is removed');
+  assert.equal(job.deploy, undefined);
+  return { f, job, prs, pair: `bridge/${job_id}-pair`, pushed: f.git('ls-remote', 'origin', 'bridge/*-pair') };
+}
+
+test('an interim job also offers its commits to the other environment as a paired draft PR', async t => {
+  const { f, job, prs, pair, pushed } = await pairedJob(t, 'unrelated.txt');
+  assert.deepEqual(prs, [undefined, { head: pair, base: OTHER }]);
+  assert.equal(job.paired_branch, pair);
+  assert.equal(job.paired_pr_url, 'https://example.invalid/pull/2');
+  assert.equal(job.paired_pr_error, undefined);
+  assert.match(pushed, new RegExp(`refs/heads/${pair}$`));
+  f.git('fetch', '-q', 'origin');
+  assert.equal(f.git('rev-parse', `origin/${pair}^`), f.git('rev-parse', `origin/${OTHER}`), 'one commit on top of the other environment');
+  assert.equal(f.git('show', `origin/${pair}:change.txt`), 'review');
+  const status = f.m.status(job.id);
+  assert.equal(status.paired_pr_url, job.paired_pr_url);
+  assert.equal(status.paired_branch, pair);
+  assert.match(status.result, /## Paired PR\n\n.*pull\/2/);
+  assert.equal(f.m.list()[0].paired_pr_url, job.paired_pr_url);
+});
+
+test('a paired port that conflicts pushes nothing and leaves the primary PR and the job as they were', async t => {
+  const { job, prs, pushed } = await pairedJob(t, 'change.txt');
+  assert.deepEqual(prs, [undefined]);
+  assert.equal(pushed, '');
+  assert.equal(job.paired_pr_error, 'conflicts in change.txt');
+  assert.equal(job.paired_branch, undefined);
+  assert.equal(job.pushed, true);
+  assert.match(job.result_text, /NOT ported to feature\/yurra-copy-20261116: conflicts in change\.txt\. Port .* by hand/);
+  });
+
+test('pair_environment_prs=false, for the bridge or for one project, opens only the primary PR', async t => {
+  const { job, prs, pushed } = await pairedJob(t, 'unrelated.txt', f => { f.cfg.projects.app.pair_environment_prs = false; });
+  assert.deepEqual(prs, [undefined]);
+  assert.equal(pushed, '');
+  assert.equal(job.paired_pr_error, undefined);
+  assert.doesNotMatch(job.result_text, /Paired PR/);
+  assert.equal(pairBase({}, 'app', BRANCH), OTHER);
+  assert.equal(pairBase({}, 'app', OTHER), BRANCH);
+  assert.equal(pairBase({ pair_environment_prs: false }, 'app', BRANCH), null);
+  assert.equal(pairBase({ pair_environment_prs: false, projects: { app: { pair_environment_prs: true } } }, 'app', BRANCH), OTHER);
+  assert.equal(pairBase({}, 'app', null), null, 'never without the interim policy');
 });
 
 test('interim push and environment guards reject conflicting destinations', () => {
@@ -244,4 +313,12 @@ test('interim push and environment guards reject conflicting destinations', () =
     assert.throws(() => guardReviewPush(['push', '--quiet', '-u', 'origin', 'bridge/j_1:' + branch]));
   }
   assert.throws(() => reviewBase({ interim_pr_only: true, deployment_base: 'testing/passkeys', deployment: { push_branch: 'feature/yurra-copy-20261116' } }), /escalate/);
+  // The paired branch is the one addition: exactly `-pair`, to its own name, by a normal push.
+  const push = (ref, ...extra) => () => guardReviewPush(['push', '--quiet', '-u', 'origin', ref, ...extra]);
+  assert.doesNotThrow(push('bridge/j_1-pair:bridge/j_1-pair'));
+  for (const ref of ['bridge/j_1-pair:testing/passkeys', 'bridge/j_1-pair:feature/yurra-copy-20261116', 'bridge/j_1-pair:bridge/j_1', 'bridge/j_1-pairs:bridge/j_1-pairs', 'bridge/j_1-pair-pair:bridge/j_1-pair-pair', 'bridge/j_1-port:bridge/j_1-port', 'feature/x-pair:feature/x-pair', '+bridge/j_1-pair:bridge/j_1-pair', ':bridge/j_1-pair']) {
+    assert.throws(push(ref), ref);
+  }
+  assert.throws(push('bridge/j_1-pair:bridge/j_1-pair', '--force'));
+  assert.throws(() => guardReviewPush(['push', '--force', '-u', 'origin', 'bridge/j_1-pair:bridge/j_1-pair']));
 });

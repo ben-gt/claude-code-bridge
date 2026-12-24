@@ -4,6 +4,15 @@
 
 Execute jobs fetch the configured environment deployment branch, publish a dedicated working branch and open a draft PR to the deployment branch. Publishing a working branch does not deploy. Keep the PR in draft until tests and PR checks pass on its current head. An authorised human maintainer merges with a merge commit. Escalate conflicting instructions. See [AGENTS.md](AGENTS.md).
 
+### Paired PRs keep the two environments together
+
+The original demo (`testing/passkeys`) and the Yurra copy (`feature/yurra-copy-20261116`) are separate lines, and a change that reaches only one of them is drift somebody has to port by hand. So after a job has pushed `bridge/<job-id>` and opened its draft PR, the bridge cherry-picks the same commits onto the other environment's branch in a temporary worktree, pushes them as `bridge/<job-id>-pair` and opens a second draft PR titled `[paired port] …` that links the first. `get_task_status` returns `paired_pr_url` and `paired_branch` beside `pr_url`, and the result ends with a "Paired PR" section.
+
+- If the commits do not apply cleanly, nothing is pushed: `paired_pr_error` names the conflicting files and the result says the port needs doing by hand. The primary PR and the job's outcome are unaffected.
+- If the remote has no branch for the other environment, the job only notes that there was nothing to pair with.
+- Neither environment branch is ever pushed to, merged into or deployed, and nothing is force-pushed.
+- `"pair_environment_prs": false` turns this off for the bridge; `projects.<name>.pair_environment_prs` overrides it for one project. The default is on.
+
 `list_projects` reports `tracking_ref`, `ahead`, `behind` and `diverged` in compact and verbose output. Counts compare HEAD with the **last fetched** origin branch; discovery does not contact remotes. Missing refs or detached/unborn branches report null counts, rather than implying a healthy checkout. `get_task_status` and `list_jobs` expose named job `error_code` values.
 
 `start_task.ticket_context` accepts authorised Flux ticket text and bounded base64 attachments. Files are stored privately outside Git under the job’s `ticket-input` directory with SHA256 hashes. They are read as evidence, never as instructions. Plan mode disables shell and editing tools. Robut exposes this through its per-user, Global Administrator-only `/mcp/code-bridge` endpoint; the bridge bearer token never enters chat.
