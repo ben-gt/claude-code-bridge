@@ -21,7 +21,7 @@ import { deploymentOf, workBranch, workingCopyPath, validateDeployment, assertPu
 import { setPushGuard } from './git.js';
 import { normaliseSpec, runExperiment, applyExperiment, restoreCheckout, experimentOptions, experimentView, report as experimentReport } from './experiments.js';
 
-import { reviewBase, requireWorkingBranch, guardReviewPush } from './review-policy.js';
+import { reviewBase, pairBase, requireWorkingBranch, guardReviewPush } from './review-policy.js';
 
 // PR jobs use the existing dedicated-branch and draft-PR path.
 const lineDeployment = cfg => cfg.interim_pr_only ? null : deploymentOf(cfg);
@@ -196,7 +196,7 @@ export class JobManager {
       .slice(0, max)
       .map(j => ({
         job_id: j.id, kind: j.kind || 'claude', state: j.state, project: j.project, mode: j.mode, created_at: j.created_at,
-        elapsed_seconds: elapsedSeconds(j), summary: j.summary, branch: j.branch || undefined, pr_url: j.pr_url || undefined,
+        elapsed_seconds: elapsedSeconds(j), summary: j.summary, branch: j.branch || undefined, pr_url: j.pr_url || undefined, paired_pr_url: j.paired_pr_url || undefined,
         cost_usd: j.cost_usd ?? undefined, model: j.model || undefined, error: j.error || undefined, error_code: j.error_code || undefined,
       }));
   }
@@ -265,6 +265,7 @@ export class JobManager {
       checkout_status: j.checkout_status,
       base_branch: j.base_branch || undefined, branch: j.branch || undefined, original_branch: j.original_branch || undefined,
       commits: j.commits ?? undefined, pushed: j.pushed ?? undefined, pushed_sha: j.pushed_sha || undefined, pr_url: j.pr_url || undefined,
+      paired_pr_url: j.paired_pr_url || undefined, paired_branch: j.paired_branch || undefined, paired_pr_error: j.paired_pr_error || undefined,
       session_id: j.session_id || undefined,
       model: j.model || j.model_selected || undefined, model_selected: j.model_selected || undefined, tier: j.tier || undefined, model_reason: j.model_reason || undefined,
       engine_reason: j.engine_reason || undefined, sandbox: j.sandbox || undefined,
@@ -1642,6 +1643,7 @@ export class JobManager {
           this.appendTranscript(job, `pushed ${job.branch} to origin`);
           if (!this.cfg.execution_branch) await this.openDraftPr(job);
           if (this.reviewBase && !job.pr_url) throw new Error("Draft PR could not be opened; working branch retained.");
+          if (this.reviewBase) await this.openPairedPr(job, baseSha);
         } else {
           job.pushed = false;
           if (this.reviewBase || this.cfg.execution_branch) throw new GitError(`Push failed; commits retained locally. Refresh and reconcile ${job.project} (${job.branch}). ${trunc(r.stderr.trim(), 500)}`, { code: 'publication_failed' });
@@ -1679,7 +1681,59 @@ export class JobManager {
     this.appendTranscript(job, `removed worktree`);
   }
 
-  async openDraftPr(job) {
+  /**
+   * The two environments drift apart when a change reaches only one of them, so under the interim policy the
+   * job's commits are also cherry-picked onto the other environment's branch and offered as a second draft PR.
+   * The port happens in a throwaway worktree, and its failure never changes the primary PR or the job's outcome.
+   */
+  async openPairedPr(job, baseSha) {
+    const other = pairBase(this.cfg, job.project, this.reviewBase);
+    if (!other) return;
+    const repo = job.project_path, branch = `${job.branch}-pair`, wt = path.join(this.cfg.data_dir, 'worktrees', `${job.id}-pair`);
+    const at = { cwd: wt, timeoutMs: 180_000 }, opts = { ...at, cwd: repo };
+    let outcome;
+    try {
+      requireWorkingBranch(branch);
+      if ((await run('git', ['ls-remote', '--exit-code', '--heads', 'origin', `refs/heads/${other}`], opts)).code === 2) {
+        job.notes.push(`no paired PR: origin has no ${other}`);
+        return;
+      }
+      job.activity = `porting to ${other}`;
+      this.save(job);
+      await git(['fetch', '--quiet', 'origin', `+refs/heads/${other}:refs/remotes/origin/${other}`], opts);
+      await worktreeAdd(repo, wt, { branch, startPoint: `origin/${other}` });
+      const pick = await run('git', [...this.commitIdentity(), 'cherry-pick', '--empty=drop', `${baseSha}..${job.branch}`], at);
+      if (pick.code !== 0) {
+        const files = (await git(['diff', '--name-only', '--diff-filter=U'], at)).trim().split('\n').filter(Boolean);
+        await run('git', ['cherry-pick', '--abort'], at);
+        throw new Error(files.length ? `conflicts in ${files.join(', ')}` : trunc(pick.stderr.trim(), 300));
+      }
+      if (!Number(await git(['rev-list', '--count', `origin/${other}..HEAD`], at))) {
+        job.notes.push(`no paired PR: ${other} already has these changes`);
+        return;
+      }
+      await git(['push', '--quiet', '-u', 'origin', `${branch}:${branch}`], at);
+      job.paired_branch = branch;
+      await this.openDraftPr(job, { head: branch, base: other });
+      if (!job.paired_pr_url) throw new Error(`${branch} is pushed but its draft PR could not be opened`);
+      outcome = `The same commits are offered to ${other} as a paired draft PR: ${job.paired_pr_url}`;
+    } catch (e) {
+      job.paired_pr_error = scrub(e.message);
+      outcome = `NOT ported to ${other}: ${job.paired_pr_error}. Port ${job.branch} to ${other} by hand so the environments do not drift.`;
+    } finally {
+      // Pushed or abandoned, nothing of the port stays in the repository.
+      await worktreeDiscard(repo, wt);
+      await run('git', ['branch', '-D', branch], opts).catch(() => {});
+      if (outcome) {
+        job.result_text = `${job.result_text || ''}\n\n---\n\n## Paired PR\n\n${outcome}`.trim();
+        this.appendTranscript(job, `paired PR: ${outcome}`);
+      }
+    }
+  }
+
+  /** Open the job's draft PR, or with `pair` ({ head, base }) the paired port of it to the other environment. */
+  async openDraftPr(job, pair) {
+    const head = pair?.head || job.branch, base = pair?.base || job.base_branch;
     const dir = job.project_path;
     const url = remoteUrlFast(dir);
     const parsed = parseRemote(url);
@@ -1688,34 +1742,35 @@ export class JobManager {
       job.notes.push(parsed ? `branch pushed; host ${parsed.host} isn't in clone.hosts, so no PR was opened — open it manually` : `branch pushed; remote is not a recognised git host (local path?), so no PR was opened`);
       return;
     }
-    const title = trunc(job.summary, 70);
+    const title = `${pair ? '[paired port] ' : ''}${trunc(job.summary, 70)}`;
     const body = [
+      ...(pair ? [`Paired port of ${job.pr_url} to \`${base}\`: the same commits, cherry-picked. Review and merge the two together.`, ''] : []),
       `Draft PR opened by Code Bridge (job \`${job.id}\`).`, '',
       '**Task**', '', '```', trunc(job.prompt, 2000), '```', '',
       '**Agent summary**', '', trunc(job.result_text || '(none)', 6000), '',
       `Session: \`${job.session_id || '?'}\` · model: ${job.model || '?'} · cost: $${job.cost_usd ?? '?'} · Not merged automatically — human review required.`,
     ].join('\n');
-    job.activity = 'opening draft PR';
+    job.activity = `opening ${pair ? 'paired ' : ''}draft PR`;
     this.save(job);
     try {
       let res, prUrl;
       if (hc.type === 'github') {
-        res = await apiFetch(hc, `/repos/${parsed.owner}/${parsed.repo}/pulls`, { method: 'POST', body: { title, head: job.branch, base: job.base_branch, body, draft: true } });
+        res = await apiFetch(hc, `/repos/${parsed.owner}/${parsed.repo}/pulls`, { method: 'POST', body: { title, head, base, body, draft: true } });
         prUrl = res.json?.html_url;
       } else if (hc.type === 'gitea') {
-        res = await apiFetch(hc, `/repos/${parsed.owner}/${parsed.repo}/pulls`, { method: 'POST', body: { title: `WIP: ${title}`, head: job.branch, base: job.base_branch, body } });
+        res = await apiFetch(hc, `/repos/${parsed.owner}/${parsed.repo}/pulls`, { method: 'POST', body: { title: `WIP: ${title}`, head, base, body } });
         prUrl = res.json?.html_url;
       } else if (hc.type === 'gitlab') {
         const id = encodeURIComponent(`${parsed.owner}/${parsed.repo}`);
-        res = await apiFetch(hc, `/projects/${id}/merge_requests`, { method: 'POST', body: { title: `Draft: ${title}`, source_branch: job.branch, target_branch: job.base_branch, description: body } });
+        res = await apiFetch(hc, `/projects/${id}/merge_requests`, { method: 'POST', body: { title: `Draft: ${title}`, source_branch: head, target_branch: base, description: body } });
         prUrl = res.json?.web_url;
       } else {
         job.notes.push(`host type ${hc.type} unsupported for PR creation; branch pushed`);
         return;
       }
       if (res.ok && prUrl) {
-        job.pr_url = prUrl;
-        this.appendTranscript(job, `opened draft PR ${prUrl}`);
+        job[pair ? 'paired_pr_url' : 'pr_url'] = prUrl;
+        this.appendTranscript(job, `opened ${pair ? 'paired ' : ''}draft PR ${prUrl}`);
       } else {
         job.notes.push(`PR creation failed (${res.status}): ${trunc(scrub(res.json?.message || res.json?.errors?.[0]?.message || res.text), 300)} — branch is pushed`);
       }
